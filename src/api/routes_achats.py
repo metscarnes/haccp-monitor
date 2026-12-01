@@ -2594,6 +2594,16 @@ async def envoyer_commande(commande_id: int):
             txt = f"{q:.3f}".rstrip('0').rstrip('.')
             return txt.replace('.', ',')
 
+        def _fmt_unite(qte, unite):
+            """Libellé d'unité en bon français : « pièce(s) » accentué et accordé."""
+            u = unite or 'kg'
+            if u in ('piece', 'pièce'):
+                try:
+                    return 'pièces' if float(qte) > 1 else 'pièce'
+                except (TypeError, ValueError):
+                    return 'pièce(s)'
+            return u
+
         def _prix_catalogue(l):
             prix = l.get('cat_prix_ht')
             fmt  = l.get('cat_format_prix') or 'kg'
@@ -2606,7 +2616,7 @@ async def envoyer_commande(commande_id: int):
             f"""<tr>
               <td style="padding:10px 12px;border-bottom:1px solid #f1ead9;font-family:monospace;font-size:13px;color:#5a3e28;">{l['code_article'] or '—'}</td>
               <td style="padding:10px 12px;border-bottom:1px solid #f1ead9;font-size:14px;">{l['designation']}</td>
-              <td style="padding:10px 12px;border-bottom:1px solid #f1ead9;text-align:right;white-space:nowrap;">{_fmt_qte(l['quantite_commandee'], l['unite'])} {l['unite']}</td>
+              <td style="padding:10px 12px;border-bottom:1px solid #f1ead9;text-align:right;white-space:nowrap;">{_fmt_qte(l['quantite_commandee'], l['unite'])} {_fmt_unite(l['quantite_commandee'], l['unite'])}</td>
               <td style="padding:10px 12px;border-bottom:1px solid #f1ead9;text-align:right;white-space:nowrap;">{_prix_catalogue(l)}</td>
             </tr>"""
             for l in lignes
@@ -2673,7 +2683,7 @@ async def envoyer_commande(commande_id: int):
         )
 
         corps_txt = "\n".join(
-            f"  • {l['code_article']} — {l['designation']} : {_fmt_qte(l['quantite_commandee'], l['unite'])} {l['unite']} "
+            f"  • {l['code_article']} — {l['designation']} : {_fmt_qte(l['quantite_commandee'], l['unite'])} {_fmt_unite(l['quantite_commandee'], l['unite'])} "
             f"× {l['prix_unitaire_ht']:.2f}€ HT = {l['montant_ht']:.2f}€ HT"
             for l in lignes
         )
