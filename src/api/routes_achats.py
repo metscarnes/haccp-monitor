@@ -5400,6 +5400,7 @@ async def _historiser_prix_reception(db, reception_id: int, source: str = "bl") 
     """
     cur = await db.execute(
         """SELECT rl.id AS reception_ligne_id, rl.prix_unitaire_ht AS prix_bl,
+                  rl.unite_prix AS unite_bl,
                   rl.catalogue_fournisseur_id AS cat_id,
                   cf.format_prix, cf.prix_achat_ht AS prix_ref, cf.poids_colis_kg, cf.famille,
                   cf.poids_unitaire_kg, cf.qte_par_colis,
@@ -5420,8 +5421,13 @@ async def _historiser_prix_reception(db, reception_id: int, source: str = "bl") 
     for l in lignes:
         # €/kg du prix BL et du prix de référence, en réutilisant format + poids du catalogue
         # (les 3 formats kg/colis/pièce sont gérés). Le prix diffère (BL vs référence).
-        prix_kg     = _prix_kg_article({**l, "prix_achat_ht": l["prix_bl"]})
+        # Le prix BL est exprimé dans l'unité LUE sur le BL (rl.unite_prix), qui peut
+        # différer du format catalogue (barquette à la pièce sur un article au kg) :
+        # sans ça, 14,95 €/barquette passait pour une hausse à 14,95 €/kg.
+        unite_bl = (l.get("unite_bl") or l["format_prix"] or "kg")
+        prix_kg     = _prix_kg_article({**l, "format_prix": unite_bl, "prix_achat_ht": l["prix_bl"]})
         prix_kg_ref = _prix_kg_article({**l, "prix_achat_ht": l["prix_ref"]})
+        l["format_prix"] = unite_bl   # format du prix HISTORISÉ = celui du BL
         date_constat = l.get("date_reception") or date.today().isoformat()
         await db.execute(
             """INSERT INTO historique_prix_achat
@@ -5453,6 +5459,8 @@ async def ecarts_prix_reception(reception_id: int, seuil_pct: float = Query(2.0)
                    cf.designation, cf.code_article, cf.format_prix,
                    cf.prix_achat_ht AS prix_ref_actuel,
                    h.prix_ht AS prix_constate, h.prix_kg, h.prix_kg_precedent,
+                   h.format_prix AS format_constate,
+                   cf.poids_unitaire_kg, cf.poids_colis_kg, cf.qte_par_colis,
                    h.id AS historique_id, h.applique_au_catalogue
             FROM historique_prix_achat h
             JOIN catalogue_fournisseur cf ON cf.id = h.catalogue_fournisseur_id
@@ -5486,12 +5494,20 @@ async def ecarts_prix_reception(reception_id: int, seuil_pct: float = Query(2.0)
         # Si le prix de référence a déjà été aligné depuis (égal au constaté), plus d'écart.
         if r["applique_au_catalogue"]:
             continue
+        # Prix lu dans une autre unité que celle du catalogue : le nouveau prix de
+        # référence proposé est RAMENÉ dans l'unité du catalogue (via le €/kg), sinon
+        # « Mettre à jour » écrirait un prix de barquette dans un article au kg.
+        prix_constate = r["prix_constate"]
+        if (r["format_constate"] or r["format_prix"]) != r["format_prix"]:
+            prix_constate = _prix_dans_format(prix_kg, r)
+            if prix_constate is None:
+                continue
         ecarts.append({
             "catalogue_fournisseur_id": r["cat_id"],
             "designation": r["designation"],
             "code_article": r["code_article"],
             "prix_ref_actuel": r["prix_ref_actuel"],
-            "prix_constate": r["prix_constate"],
+            "prix_constate": prix_constate,
             "prix_kg_constate": round(prix_kg, 4),
             "prix_kg_reference": round(ref_kg, 4),
             "ecart_pct": round(ecart_pct, 2),
@@ -5553,6 +5569,178 @@ async def appliquer_prix_catalogue(catalogue_id: int, body: AppliquerPrixBody):
     return {"ok": True, "catalogue_fournisseur_id": catalogue_id,
             "ancien_prix_ht": ancien, "nouveau_prix_ht": body.nouveau_prix_ht,
             "propositions_prix_vente": suivi.propositions}
+
+
+# ───────────────────────────────────────────────────────────────────────────
+#  Unité du BL ≠ configuration du catalogue (audit 04/12/2026)
+#  Ex. Cordon bleu configuré au kg, mais Saveurs le facture à la barquette :
+#  on PROPOSE (jamais d'office) de passer l'article dans l'unité du BL, à
+#  condition que le montant imprimé sur le BL le PROUVE.
+# ───────────────────────────────────────────────────────────────────────────
+
+def _prix_dans_format(prix_kg, article) -> Optional[float]:
+    """Exprime un €/kg dans l'unité du format catalogue de `article` (None si
+    le poids nécessaire manque)."""
+    if prix_kg is None:
+        return None
+    fmt = article.get("format_prix") or "kg"
+    if fmt == "kg":
+        return round(prix_kg, 4)
+    poids = article.get("poids_unitaire_kg") if fmt == "piece" else article.get("poids_colis_kg")
+    return round(prix_kg * float(poids), 4) if poids else None
+
+
+def _montant_colle(montant, attendu) -> bool:
+    return bool(attendu) and attendu > 0 and abs(montant - attendu) <= max(0.02, 0.01 * attendu)
+
+
+@router.get("/catalogue/ecarts-unite/{reception_id}")
+async def ecarts_unite_reception(reception_id: int):
+    """Articles de la réception dont le prix a été lu sur le BL dans une autre unité
+    que celle configurée au catalogue (kg ↔ pièce/colis).
+
+    PREUVE exigée : si le montant imprimé sur le BL est connu (OCR), il doit coller
+    avec prix × base dans l'unité du BL et PAS avec l'unité du catalogue — l'OCR se
+    trompe parfois d'unité, on ne casse pas une configuration juste sur une erreur de
+    lecture. Sans montant BL (saisie manuelle), l'unité a été choisie à la main : on
+    propose aussi, en le disant. Pièce ↔ colis n'est pas proposé (le BL ne permet pas
+    de les départager : même compteur « nb »).
+    """
+    async with get_db() as db:
+        rows = await db.execute_fetchall(
+            """SELECT rl.catalogue_fournisseur_id AS cat_id, rl.prix_unitaire_ht AS prix,
+                      rl.unite_prix AS unite_bl, rl.poids_kg, rl.nb_colis, rl.montant_bl_ht,
+                      cf.designation, cf.code_article, cf.format_prix, cf.prix_achat_ht,
+                      cf.poids_unitaire_kg, cf.qte_par_colis, cf.poids_colis_kg, cf.famille,
+                      cf.unite_bl_ignoree
+               FROM reception_lignes rl
+               JOIN catalogue_fournisseur cf ON cf.id = rl.catalogue_fournisseur_id
+               WHERE rl.reception_id = ? AND rl.prix_unitaire_ht IS NOT NULL
+                 AND COALESCE(rl.statut, '') != 'non_recu'
+               ORDER BY rl.id""",
+            (reception_id,),
+        )
+    articles: dict = {}
+    for r in rows:
+        a = articles.setdefault(r["cat_id"], {**dict(r), "poids": 0.0, "nb": 0.0, "montant_bl": None})
+        a["poids"] += r["poids_kg"] or 0
+        a["nb"] += r["nb_colis"] or 0
+        if r["montant_bl_ht"] is not None:
+            a["montant_bl"] = (a["montant_bl"] or 0) + r["montant_bl_ht"]
+
+    propositions = []
+    for a in articles.values():
+        fmt = a["format_prix"] or "kg"
+        u = a["unite_bl"]
+        if not u or u == fmt or "kg" not in (u, fmt) or a["unite_bl_ignoree"] == u:
+            continue
+        base = {"kg": a["poids"], "piece": a["nb"], "colis": a["nb"]}
+        prix = a["prix"]
+        if a["montant_bl"] is not None:
+            if not (_montant_colle(a["montant_bl"], prix * base[u])
+                    and not _montant_colle(a["montant_bl"], prix * base[fmt])):
+                continue
+            preuve = (f"{base[u]:g} × {prix:.2f} € = {a['montant_bl']:.2f} € sur le BL"
+                      if u != "kg" else
+                      f"{base[u]:.3f} kg × {prix:.2f} € = {a['montant_bl']:.2f} € sur le BL")
+        else:
+            preuve = "Unité choisie à la réception (pas de montant du BL pour vérifier)"
+        # Poids moyen d'une pièce constaté sur cette livraison : suggestion quand le
+        # catalogue ne le connaît pas (indispensable pour le €/kg d'un prix pièce).
+        poids_piece_constate = round(a["poids"] / a["nb"], 3) if a["poids"] and a["nb"] else None
+        propositions.append({
+            "catalogue_fournisseur_id": a["cat_id"],
+            "designation": a["designation"],
+            "code_article": a["code_article"],
+            "format_actuel": fmt,
+            "prix_actuel": a["prix_achat_ht"],
+            "unite_bl": u,
+            "prix_bl": prix,
+            "quantite": a["nb"],
+            "poids_kg": round(a["poids"], 3),
+            "montant_bl": a["montant_bl"],
+            "preuve": preuve,
+            "poids_unitaire_kg": a["poids_unitaire_kg"],
+            "qte_par_colis": a["qte_par_colis"],
+            "poids_piece_constate": poids_piece_constate,
+        })
+    propositions.sort(key=lambda p: (p["designation"] or ""))
+    return {"reception_id": reception_id, "propositions": propositions}
+
+
+class ChangerUniteBody(BaseModel):
+    format_prix: str                              # nouvelle unité du prix : kg | piece | colis
+    prix_achat_ht: float                          # prix de référence DANS cette unité
+    poids_unitaire_kg: Optional[float] = None     # poids d'une pièce (requis pour 'piece')
+    qte_par_colis: Optional[float] = None         # nb de pièces par colis (requis pour 'colis')
+    reception_id: Optional[int] = None
+
+
+@router.post("/catalogue/{catalogue_id}/changer-unite")
+async def changer_unite_catalogue(catalogue_id: int, body: ChangerUniteBody):
+    """Passe un article dans l'unité de prix constatée sur le BL (décision explicite
+    depuis la fin de réception). Le €/kg doit rester calculable — sinon marge,
+    coefficient et comparatif tomberaient en « indisponible » : le poids d'une pièce
+    (ou le colisage) est donc exigé. Propositions de prix de vente comme pour un
+    changement de prix ; l'ancien prix reste dans l'historique."""
+    fmt = _normaliser_format_prix(body.format_prix)
+    if body.prix_achat_ht < 0:
+        raise HTTPException(400, "Prix négatif invalide")
+    async with get_db() as db:
+        cur = await db.execute("SELECT * FROM catalogue_fournisseur WHERE id = ?", (catalogue_id,))
+        art = await cur.fetchone()
+        if not art:
+            raise HTTPException(404, "Article catalogue introuvable")
+        poids_piece = body.poids_unitaire_kg if body.poids_unitaire_kg is not None else art["poids_unitaire_kg"]
+        qte_colis = body.qte_par_colis if body.qte_par_colis is not None else art["qte_par_colis"]
+        if fmt == "piece" and not (poids_piece and poids_piece > 0):
+            raise HTTPException(400, "Indiquez le poids d'une pièce (nécessaire au calcul du €/kg et de la marge).")
+        if fmt == "colis" and not (poids_piece and poids_piece > 0 and qte_colis and qte_colis > 0):
+            raise HTTPException(400, "Indiquez le nombre de pièces par colis et le poids d'une pièce.")
+
+        from src.prix_vente import suivre_variations_cout
+        async with suivre_variations_cout(
+            db, origine="reception" if body.reception_id is not None else "catalogue_achat",
+            catalogue_fournisseur_ids=[catalogue_id], reception_id=body.reception_id,
+        ) as suivi:
+            await db.execute(
+                """UPDATE catalogue_fournisseur
+                   SET format_prix = ?, prix_achat_ht = ?, poids_unitaire_kg = ?, qte_par_colis = ?,
+                       poids_colis_kg = ?, unite_bl_ignoree = NULL, date_maj = CURRENT_TIMESTAMP
+                   WHERE id = ?""",
+                (fmt, body.prix_achat_ht, poids_piece, qte_colis,
+                 _calc_poids_colis_kg(qte_colis, poids_piece), catalogue_id),
+            )
+            if body.reception_id is not None:
+                await db.execute(
+                    """UPDATE historique_prix_achat SET applique_au_catalogue = 1
+                       WHERE id = (SELECT MAX(id) FROM historique_prix_achat
+                                   WHERE catalogue_fournisseur_id = ? AND reception_id = ?)""",
+                    (catalogue_id, body.reception_id),
+                )
+            await db.commit()
+    return {"ok": True, "catalogue_fournisseur_id": catalogue_id,
+            "ancien_format": art["format_prix"], "ancien_prix_ht": art["prix_achat_ht"],
+            "format_prix": fmt, "prix_achat_ht": body.prix_achat_ht,
+            "propositions_prix_vente": suivi.propositions}
+
+
+class IgnorerUniteBody(BaseModel):
+    unite: str
+
+
+@router.post("/catalogue/{catalogue_id}/ignorer-unite")
+async def ignorer_unite_catalogue(catalogue_id: int, body: IgnorerUniteBody):
+    """« Ne plus me demander » : ne plus proposer de passer cet article dans cette unité."""
+    async with get_db() as db:
+        cur = await db.execute(
+            "UPDATE catalogue_fournisseur SET unite_bl_ignoree = ? WHERE id = ?",
+            (_normaliser_format_prix(body.unite), catalogue_id),
+        )
+        await db.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(404, "Article catalogue introuvable")
+    return {"ok": True}
 
 
 @router.get("/catalogue/{catalogue_id}/historique-prix")

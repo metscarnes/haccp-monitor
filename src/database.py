@@ -2233,6 +2233,14 @@ CREATE TABLE IF NOT EXISTS fiches_incident (
             # La ligne choisie du comparatif (comparatif_groupe_vente.ligne_choisie_id)
             # n'est PAS touchée : elle sert aux calculs de marge.
             "ALTER TABLE catalogue_fournisseur ADD COLUMN ref_masquee_commande INTEGER NOT NULL DEFAULT 0",
+            # v9.2 — Unité du BL ≠ configuration du catalogue (audit 04/12/2026).
+            # montant_bl_ht : montant de l'article IMPRIMÉ sur le BL (lu par l'OCR),
+            # porté par la 1re ligne de l'article ; sert de PREUVE de l'unité du prix
+            # (prix × nb pièces = montant). Différent de montant_ht (prix × base recalculé).
+            "ALTER TABLE reception_lignes ADD COLUMN montant_bl_ht REAL",
+            # unite_bl_ignoree : « ne plus me demander » de passer cet article dans
+            # l'unité lue sur le BL ('kg' | 'piece' | 'colis').
+            "ALTER TABLE catalogue_fournisseur ADD COLUMN unite_bl_ignoree TEXT",
         ]
         for sql in migrations:
             try:
@@ -4426,6 +4434,9 @@ async def add_reception_ligne(db: aiosqlite.Connection, reception_id: int, data:
             data.get("substitution_article"),
         ),
     )
+    if data.get("montant_bl_ht") is not None:
+        await db.execute("UPDATE reception_lignes SET montant_bl_ht = ? WHERE id = ?",
+                         (data["montant_bl_ht"], cursor.lastrowid))
     await db.commit()
     return cursor.lastrowid
 
@@ -4914,6 +4925,9 @@ async def update_reception_ligne(
             ligne_id,
         ),
     )
+    if data.get("montant_bl_ht") is not None:
+        await db.execute("UPDATE reception_lignes SET montant_bl_ht = ? WHERE id = ?",
+                         (data["montant_bl_ht"], ligne_id))
     await db.commit()
 
     cur4 = await db.execute(

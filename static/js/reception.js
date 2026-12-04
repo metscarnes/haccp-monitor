@@ -3942,13 +3942,29 @@ function _appliquerOcrSurCarte(etat, l) {
   if (l.numero_lot && lotPrincipalRempli && inpLot.value.trim() !== l.numero_lot) {
     // Lot supplémentaire pour cet article (DLC + poids propres au lot).
     ajouterChampLotSuppBatch(etat, l.numero_lot, dateOcr, l.poids_kg != null ? l.poids_kg : '');
+    // Lot de plus du même article : ses pièces s'ajoutent à celles déjà lues.
+    const inpNbSupp = carte.querySelector('.rec-batch-nb-colis');
+    if (inpNbSupp && etat.nbDepuisOcr && Number(l.quantite) > 0) {
+      inpNbSupp.value = Number(inpNbSupp.value || 0) + Number(l.quantite);
+    }
   } else {
     // On ne remplit que les champs vides : ne jamais écraser une saisie manuelle.
     if (inpLot && l.numero_lot && !inpLot.value.trim())   inpLot.value  = l.numero_lot;
     if (inpDate && dateOcr && !inpDate.value)             inpDate.value = dateOcr;  // ISO
-    // Poids principal : l'OCR n'écrase pas une quantité commandée pré-remplie que
-    // si elle vient d'une commande. Sans commande, le champ est vide → on remplit.
-    if (inpPoids && l.poids_kg != null && !inpPoids.value) inpPoids.value = l.poids_kg;
+    // Poids principal : le poids LU sur le BL remplace le poids COMMANDÉ pré-rempli
+    // (data-prefill) — avant, il ne remplaçait jamais, et la carte gardait le poids
+    // commandé au lieu du poids livré. Une saisie à la main n'est jamais écrasée.
+    if (inpPoids && l.poids_kg != null && (!inpPoids.value || inpPoids.dataset.prefill)) {
+      inpPoids.value = l.poids_kg;
+      delete inpPoids.dataset.prefill;
+    }
+    // Nb de pièces / colis livrés (base du montant d'un prix à la pièce) : même règle.
+    const inpNb = carte.querySelector('.rec-batch-nb-colis');
+    if (inpNb && Number(l.quantite) > 0 && (!inpNb.value || inpNb.dataset.prefill)) {
+      inpNb.value = l.quantite;
+      delete inpNb.dataset.prefill;
+      etat.nbDepuisOcr = true;
+    }
   }
 
   // Pour un article « date d'abattage », une date antérieure à la livraison est
@@ -4513,10 +4529,16 @@ function creerCarteBatch(ligneCmd) {
       ? `${quoi} — commandé : ${ligneCmd.quantite_commandee} ${labelUnite(uniteCmd)}`
       : quoi;
   }
+  // data-prefill : valeur reprise de la COMMANDE (pas une saisie) → l'OCR du BL
+  // peut la remplacer par ce qui a réellement été livré.
   if (elNbColis && ligneCmd.quantite_commandee != null) {
     elNbColis.value = ligneCmd.quantite_commandee;
+    elNbColis.dataset.prefill = '1';
   }
-  if (elNbColis) elNbColis.addEventListener('input', majTotalReception);
+  if (elNbColis) elNbColis.addEventListener('input', () => {
+    delete elNbColis.dataset.prefill;
+    majTotalReception();
+  });
 
   // Unité du prix (€/kg · €/pièce · €/colis) : modifiable d'un geste si l'OCR ou
   // le catalogue s'est trompé ; le total de l'article et la facture en dépendent.
@@ -4543,9 +4565,14 @@ function creerCarteBatch(ligneCmd) {
   }
   if (uniteEstKg && ligneCmd.quantite_commandee != null) {
     elPoids.value = ligneCmd.quantite_commandee;
+    elPoids.dataset.prefill = '1';   // poids COMMANDÉ, remplaçable par le poids du BL
   }
   // Le poids étant obligatoire, on retire le marquage d'erreur dès la saisie.
-  elPoids.addEventListener('input', () => { elPoids.classList.remove('rec-champ-invalide'); majTotalReception(); });
+  elPoids.addEventListener('input', () => {
+    delete elPoids.dataset.prefill;
+    elPoids.classList.remove('rec-champ-invalide');
+    majTotalReception();
+  });
 
   // Prix d'achat HT (indicatif) : pré-rempli depuis l'OCR, modifiable. Une saisie
   // manuelle relance la comparaison au catalogue (alerte d'écart).
@@ -5202,6 +5229,9 @@ function _buildPayloadBatch(etat, paire = null) {
   if (!isNaN(nbColis) && nbColis > 0) {
     payload.nb_colis = (parQuantite && !premiereLigne) ? 0 : nbColis;
   }
+  // Montant de l'article IMPRIMÉ sur le BL (lu par l'OCR), sur la 1re ligne :
+  // preuve de l'unité du prix pour proposer de corriger le catalogue.
+  if (premiereLigne && etat.montantBl != null) payload.montant_bl_ht = etat.montantBl;
 
   // Observations sur critères NC
   CRITERES.forEach(c => {
@@ -5960,20 +5990,33 @@ function afficherBandeauFacture(factureAuto) {
 async function afficherBandeauEcartsPrix(rid) {
   const zone = document.getElementById('rec-confirm-prix-ecarts');
   if (!zone || !rid) return;
-  let data;
+  let data, dataUnite;
   try {
-    data = await apiFetch(`/api/achats/catalogue/ecarts-prix/${rid}`);
+    [data, dataUnite] = await Promise.all([
+      apiFetch(`/api/achats/catalogue/ecarts-prix/${rid}`),
+      apiFetch(`/api/achats/catalogue/ecarts-unite/${rid}`).catch(() => null),
+    ]);
   } catch (_) { return; }  // silencieux : le bandeau est un bonus
   const ecarts = (data && data.ecarts) || [];
-  if (!ecarts.length) { zone.hidden = true; return; }
+  const unites = (dataUnite && dataUnite.propositions) || [];
+  if (!ecarts.length && !unites.length) { zone.hidden = true; return; }
+  // Articles dont l'unité est en question : leur ligne « prix » attend la décision.
+  const catsUnite = new Set(unites.map(u => u.catalogue_fournisseur_id));
 
   injecterStylesBandeauPrix();
   zone.hidden = false;
   zone.innerHTML = `
-    <div class="rec-prix-maj-titre">💶 Prix d'achat différents du catalogue</div>
-    <div class="rec-prix-maj-sous">Mettre à jour le prix de référence ? (sinon on garde l'ancien)</div>
-    ${ecarts.length > 1 ? '<button type="button" class="rec-prix-maj-tout">Tout mettre à jour</button>' : ''}
-    <div class="rec-prix-maj-liste"></div>
+    <div class="rec-unite-bloc" ${unites.length ? '' : 'hidden'}>
+      <div class="rec-prix-maj-titre">📐 Unité de prix différente du catalogue</div>
+      <div class="rec-prix-maj-sous">Le BL facture ces articles dans une autre unité que celle configurée. Corriger le catalogue ?</div>
+      <div class="rec-unite-liste"></div>
+    </div>
+    <div class="rec-prix-bloc" ${ecarts.length ? '' : 'hidden'}>
+      <div class="rec-prix-maj-titre">💶 Prix d'achat différents du catalogue</div>
+      <div class="rec-prix-maj-sous">Mettre à jour le prix de référence ? (sinon on garde l'ancien)</div>
+      ${ecarts.length > 1 ? '<button type="button" class="rec-prix-maj-tout">Tout mettre à jour</button>' : ''}
+      <div class="rec-prix-maj-liste"></div>
+    </div>
     <button type="button" class="rec-prix-vente-btn" hidden></button>`;
   const liste = zone.querySelector('.rec-prix-maj-liste');
   const btnVente = zone.querySelector('.rec-prix-vente-btn');
@@ -5988,7 +6031,8 @@ async function afficherBandeauEcartsPrix(rid) {
     btnVente.hidden = n === 0;
     btnVente.textContent = `💶 Adapter les prix de vente (${c.a_decider} hausse${c.a_decider > 1 ? 's' : ''}`
       + (c.baisses ? `, ${c.baisses} baisse${c.baisses > 1 ? 's' : ''} pour info` : '') + ')';
-    const resteATrancher = liste.querySelector('.rec-prix-maj-oui:not(:disabled)');
+    const resteATrancher = zone.querySelector(
+      '.rec-prix-maj-item:not([hidden]) .rec-prix-maj-oui:not(:disabled), .rec-unite-oui:not(:disabled)');
     if (n > 0 && !resteATrancher && !popupDejaOuvert) {
       popupDejaOuvert = true;
       PropositionsPrix.ouvrir({ receptionId: rid, onFerme: majPrixVente });
@@ -6002,7 +6046,7 @@ async function afficherBandeauEcartsPrix(rid) {
   if (btnTout) {
     btnTout.addEventListener('click', async () => {
       btnTout.disabled = true;
-      for (const b of liste.querySelectorAll('.rec-prix-maj-oui:not(:disabled)')) {
+      for (const b of liste.querySelectorAll('.rec-prix-maj-item:not([hidden]) .rec-prix-maj-oui:not(:disabled)')) {
         await b._appliquer();
       }
       btnTout.hidden = true;
@@ -6014,6 +6058,9 @@ async function afficherBandeauEcartsPrix(rid) {
     const signe = e.ecart_pct > 0 ? '+' : '';
     const ligne = document.createElement('div');
     ligne.className = 'rec-prix-maj-item';
+    ligne.dataset.cat = e.catalogue_fournisseur_id;
+    // Unité en question : la ligne prix n'apparaît que si on GARDE l'unité actuelle.
+    if (catsUnite.has(e.catalogue_fournisseur_id)) ligne.hidden = true;
     ligne.innerHTML = `
       <div class="rec-prix-maj-info">
         <div class="rec-prix-maj-nom">${escHtml(e.designation || 'Article')}</div>
@@ -6056,6 +6103,100 @@ async function afficherBandeauEcartsPrix(rid) {
 
     liste.appendChild(ligne);
   });
+
+  // ── Propositions « unité du BL ≠ unité du catalogue » ──
+  const listeUnite = zone.querySelector('.rec-unite-liste');
+  unites.forEach(p => listeUnite.appendChild(carteChangementUnite(p, rid, {
+    // Unité gardée : la variation de prix (convertie dans l'unité du catalogue)
+    // redevient une décision à prendre.
+    garder: () => {
+      const l = liste.querySelector(`.rec-prix-maj-item[data-cat="${p.catalogue_fournisseur_id}"]`);
+      if (l) { l.hidden = false; zone.querySelector('.rec-prix-bloc').hidden = false; }
+      majPrixVente();
+    },
+    // Unité changée : le prix de référence a été posé avec → plus de ligne prix.
+    applique: () => {
+      liste.querySelector(`.rec-prix-maj-item[data-cat="${p.catalogue_fournisseur_id}"]`)?.remove();
+      majPrixVente();
+    },
+  })));
+}
+
+const LIB_UNITE_PRIX = { kg: 'kg', piece: 'pièce', colis: 'colis' };
+const fmt2 = n => Number(n).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+// Carte « passer l'article dans l'unité du BL ? » : rien n'est modifié sans clic.
+// Passer à la pièce exige le poids d'une pièce (sinon €/kg, marge et coefficient
+// ne seraient plus calculables) — pré-rempli avec le catalogue ou, à défaut, le
+// poids moyen constaté sur cette livraison.
+function carteChangementUnite(p, rid, { garder, applique }) {
+  const u = p.unite_bl, avant = p.format_actuel;
+  const carte = document.createElement('div');
+  carte.className = 'rec-prix-maj-item rec-unite-item';
+  const poidsPiece = p.poids_unitaire_kg || p.poids_piece_constate || '';
+  carte.innerHTML = `
+    <div class="rec-prix-maj-info">
+      <div class="rec-prix-maj-nom">${escHtml(p.designation || 'Article')}</div>
+      <div class="rec-prix-maj-chiffres">
+        Catalogue : ${p.prix_actuel != null ? fmt2(p.prix_actuel) + ' ' : ''}€/${LIB_UNITE_PRIX[avant]}
+        → BL : <strong>${fmt2(p.prix_bl)} €/${LIB_UNITE_PRIX[u]}</strong>
+      </div>
+      <div class="rec-unite-preuve">${p.montant_bl != null ? '✓ ' : 'ℹ️ '}${escHtml(p.preuve)}</div>
+      <div class="rec-unite-champs">
+        <label>Prix au ${LIB_UNITE_PRIX[u]}
+          <input type="number" step="0.01" min="0" class="rec-unite-prix" value="${p.prix_bl}"> €</label>
+        ${u !== 'kg' ? `<label>Poids d'une pièce
+          <input type="number" step="0.001" min="0" class="rec-unite-poids" value="${poidsPiece}"> kg</label>` : ''}
+        ${u === 'colis' ? `<label>Pièces / colis
+          <input type="number" step="1" min="1" class="rec-unite-qte" value="${p.qte_par_colis || ''}"></label>` : ''}
+      </div>
+      <div class="rec-unite-erreur" hidden></div>
+    </div>
+    <div class="rec-prix-maj-actions rec-unite-actions">
+      <button type="button" class="rec-unite-oui">Passer ${u === 'kg' ? 'au kg' : u === 'piece' ? 'à la pièce' : 'au colis'}</button>
+      <button type="button" class="rec-prix-maj-non rec-unite-non">Garder ${avant === 'kg' ? 'au kg' : avant === 'piece' ? 'à la pièce' : 'au colis'}</button>
+      <button type="button" class="rec-unite-jamais">Ne plus me demander</button>
+    </div>`;
+
+  const actions = carte.querySelector('.rec-unite-actions');
+  const erreur = carte.querySelector('.rec-unite-erreur');
+  const fin = (html) => { actions.innerHTML = html; carte.querySelector('.rec-unite-champs').remove(); };
+
+  carte.querySelector('.rec-unite-oui').addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget;
+    const val = sel => { const v = parseFloat(carte.querySelector(sel)?.value); return isNaN(v) ? null : v; };
+    const corps = { format_prix: u, prix_achat_ht: val('.rec-unite-prix'), reception_id: rid };
+    if (corps.prix_achat_ht == null) { erreur.textContent = 'Indiquez le prix.'; erreur.hidden = false; return; }
+    if (u !== 'kg') corps.poids_unitaire_kg = val('.rec-unite-poids');
+    if (u === 'colis') corps.qte_par_colis = val('.rec-unite-qte');
+    btn.disabled = true; btn.textContent = '⏳'; erreur.hidden = true;
+    try {
+      await apiFetch(`/api/achats/catalogue/${p.catalogue_fournisseur_id}/changer-unite`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corps),
+      });
+      carte.classList.add('rec-prix-maj-done');
+      fin(`<span class="rec-prix-maj-ok">✓ Catalogue : ${fmt2(corps.prix_achat_ht)} €/${LIB_UNITE_PRIX[u]}</span>`);
+      applique();
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = `Passer ${u === 'kg' ? 'au kg' : u === 'piece' ? 'à la pièce' : 'au colis'}`;
+      erreur.textContent = err.message; erreur.hidden = false;
+    }
+  });
+  carte.querySelector('.rec-unite-non').addEventListener('click', () => {
+    fin('<span class="rec-prix-maj-garde">Unité conservée</span>');
+    garder();
+  });
+  carte.querySelector('.rec-unite-jamais').addEventListener('click', async () => {
+    try {
+      await apiFetch(`/api/achats/catalogue/${p.catalogue_fournisseur_id}/ignorer-unite`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ unite: u }),
+      });
+    } catch (_) { /* tant pis : on redemandera la prochaine fois */ }
+    fin('<span class="rec-prix-maj-garde">Ne sera plus proposé</span>');
+    garder();
+  });
+  return carte;
 }
 
 function injecterStylesBandeauPrix() {
@@ -6097,6 +6238,23 @@ function injecterStylesBandeauPrix() {
       border-radius: 10px; background: #2f7d3a; color: #fff; font-weight: 700; font-size: .95rem;
       cursor: pointer;
     }
+    .rec-prix-bloc:not([hidden]) { margin-top: .4rem; }
+    .rec-unite-bloc + .rec-prix-bloc:not([hidden]) { border-top: 1px dashed #E8C98A; padding-top: .7rem; margin-top: .7rem; }
+    .rec-unite-item { flex-wrap: wrap; }
+    .rec-unite-preuve { font-size: .78rem; color: #1f6b32; margin-top: .15rem; }
+    .rec-unite-champs { display: flex; flex-wrap: wrap; gap: .5rem .9rem; margin-top: .4rem; font-size: .8rem; color: #555; }
+    .rec-unite-champs input {
+      width: 5.5rem; min-height: 40px; padding: .25rem .4rem; margin-left: .25rem;
+      border: 1px solid #d9c49a; border-radius: 6px; font-size: .9rem;
+    }
+    .rec-unite-erreur { color: #c12828; font-size: .8rem; font-weight: 600; margin-top: .3rem; }
+    .rec-unite-actions { flex-wrap: wrap; width: 100%; justify-content: flex-end; margin-top: .4rem; }
+    .rec-unite-oui, .rec-unite-jamais {
+      border: none; border-radius: 8px; padding: .4rem .7rem; font-size: .8rem; font-weight: 600;
+      cursor: pointer; min-height: 40px;
+    }
+    .rec-unite-oui { background: #2f7d3a; color: #fff; }
+    .rec-unite-jamais { background: transparent; color: #888; text-decoration: underline; }
   `;
   document.head.appendChild(st);
 }

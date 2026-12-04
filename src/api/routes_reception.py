@@ -249,7 +249,8 @@ class LigneCreate(BaseModel):
     poids_kg: Optional[float] = None
     prix_unitaire_ht: Optional[float] = None  # prix lu sur le BL (indicatif, pas la vérité comptable)
     unite_prix: Optional[str] = None          # 'kg' | 'piece' | 'colis' : à quoi se rapporte le prix
-    montant_ht: Optional[float] = None        # montant ligne tel qu'écrit sur le BL
+    montant_ht: Optional[float] = None        # montant ligne = prix × base (recalculé)
+    montant_bl_ht: Optional[float] = None     # montant de l'article IMPRIMÉ sur le BL (OCR)
     nb_colis: Optional[int] = None          # nombre de colis reçus
     temperature_reception: Optional[float] = None
     temperature_coeur: Optional[float] = None
@@ -283,6 +284,7 @@ class LigneUpdate(BaseModel):
     prix_unitaire_ht: Optional[float] = None  # prix lu sur le BL (indicatif)
     unite_prix: Optional[str] = None
     montant_ht: Optional[float] = None
+    montant_bl_ht: Optional[float] = None
     nb_colis: Optional[int] = None          # nombre de colis reçus
     temperature_reception: Optional[float] = None
     temperature_coeur: Optional[float] = None
