@@ -6134,12 +6134,22 @@ function afficherDiagnosticPrixVente(ligne, diag) {
   div.className = 'rec-prix-diag';
   if (diag.resume) {
     div.innerHTML = `<span class="rec-prix-diag-muet">💶 ${escHtml(diag.resume)}</span>`;
-  } else {
-    const ICONES = { a_decider: '🔺', absorbee: '＝', baisse_info: '🔻' };
-    div.innerHTML = '💶 Prix de vente :' + (diag.produits || []).map(p =>
-      `<div class="rec-prix-diag-ligne ${p.statut === 'a_decider' ? 'a-decider' : ''}">`
-      + `${ICONES[p.statut] || '·'} <strong>${escHtml(p.nom)}</strong> — ${escHtml(p.message)}</div>`).join('');
+    info.appendChild(div);
+    return;
   }
+  // Seuls les produits dont la marge dépend de CET achat sont listés ; les autres
+  // (un grand groupe « bœuf » en compte des dizaines) tiennent sur une ligne repliée.
+  const HORS = new Set(['autre_reference', 'sans_reference', 'inactif']);
+  const ICONES = { a_decider: '🔺', absorbee: '＝', baisse_info: '🔻' };
+  const ligneHtml = p => `<div class="rec-prix-diag-ligne ${p.statut === 'a_decider' ? 'a-decider' : ''}">`
+    + `${ICONES[p.statut] || '·'} <strong>${escHtml(p.nom)}</strong> — ${escHtml(p.message)}</div>`;
+  const concernes = (diag.produits || []).filter(p => !HORS.has(p.statut));
+  const autres = (diag.produits || []).filter(p => HORS.has(p.statut));
+  div.innerHTML = '💶 Prix de vente :'
+    + (concernes.length ? concernes.map(ligneHtml).join('')
+      : '<div class="rec-prix-diag-ligne rec-prix-diag-muet">aucun produit ne calcule sa marge sur cet achat</div>')
+    + (autres.length ? `<details class="rec-prix-diag-autres"><summary>+ ${autres.length} autre${autres.length > 1 ? 's' : ''} produit${autres.length > 1 ? 's' : ''} relié${autres.length > 1 ? 's' : ''} (marge sur un autre achat ou désactivé${autres.length > 1 ? 's' : ''})</summary>`
+      + autres.map(ligneHtml).join('') + '</details>' : '');
   info.appendChild(div);
 }
 
@@ -6281,6 +6291,8 @@ function injecterStylesBandeauPrix() {
     .rec-prix-diag-ligne { margin-left: .4rem; }
     .rec-prix-diag-ligne.a-decider { color: #c12828; }
     .rec-prix-diag-muet { color: #888; }
+    .rec-prix-diag-autres { margin: .2rem 0 0 .4rem; color: #888; }
+    .rec-prix-diag-autres summary { cursor: pointer; min-height: 32px; line-height: 32px; }
   `;
   document.head.appendChild(st);
 }

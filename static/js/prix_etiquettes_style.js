@@ -306,7 +306,34 @@
     if (message) statut(message, 'err');
   }
 
-  function ouvrirMotDePasse() {
+  // Session ouverte avec le mot de passe ADMINISTRATEUR : déverrouillage direct.
+  async function deverrouillerSansMotDePasse() {
+    if (localStorage.getItem('admin_role') !== 'admin') return false;
+    try {
+      const res = await fetch('/api/prix-etiquettes/styles/deverrouiller', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (getAdminToken() || '') },
+        body: JSON.stringify({}),
+        cache: 'no-store',
+      });
+      if (!res.ok) return false;
+      activer(await res.json());
+      return true;
+    } catch { return false; }
+  }
+
+  function activer(data) {
+    jeton = data.jeton;
+    $('modal-admin').hidden = true;
+    document.querySelector('.pe-style').classList.remove('verrouille');
+    clearTimeout(minuteurVerrou);
+    minuteurVerrou = setTimeout(() => verrouiller('Style reverrouillé (15 min écoulées).'),
+                                (data.expire_dans || 900) * 1000);
+    statut('🔓 Style déverrouillé : modifiez puis « Enregistrer le style ».', 'ok');
+  }
+
+  async function ouvrirMotDePasse() {
+    if (await deverrouillerSansMotDePasse()) return;
     $('admin-mdp').value = '';
     $('admin-statut').hidden = true;
     $('modal-admin').hidden = false;
@@ -330,14 +357,7 @@
         $('admin-mdp').select();
         return;
       }
-      const data = await res.json();
-      jeton = data.jeton;
-      $('modal-admin').hidden = true;
-      document.querySelector('.pe-style').classList.remove('verrouille');
-      clearTimeout(minuteurVerrou);
-      minuteurVerrou = setTimeout(() => verrouiller('Style reverrouillé (15 min écoulées).'),
-                                  (data.expire_dans || 900) * 1000);
-      statut('🔓 Style déverrouillé : modifiez puis « Enregistrer le style ».', 'ok');
+      activer(await res.json());
     } catch (e) {
       el.textContent = 'Erreur : ' + e.message;
       el.className = 'pe-print-status pe-print-status--err';
@@ -396,7 +416,7 @@
 
   $('style-enregistrer').addEventListener('click', async () => {
     const btn = $('style-enregistrer');
-    if (!jeton) { verrouiller(); ouvrirMotDePasse(); return; }
+    if (!jeton && !(await deverrouillerSansMotDePasse())) { verrouiller(); ouvrirMotDePasse(); return; }
     btn.disabled = true;
     try {
       const cfg = brouillon();

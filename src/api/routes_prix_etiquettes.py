@@ -742,8 +742,8 @@ async def deverrouiller_styles(body: MotDePasse, request: Request):
     """Vérifie le mot de passe administrateur et remet l'autorisation d'édition."""
     import time
     from jose import jwt
-    from src.api.routes_auth import _JWT_ALGO, _JWT_SECRET, verifier_mot_de_passe_admin
-    verifier_mot_de_passe_admin(request, body.password)
+    from src.api.routes_auth import _JWT_ALGO, _JWT_SECRET, verifier_admin_ou_mot_de_passe
+    verifier_admin_ou_mot_de_passe(request, body.password)
     jeton = jwt.encode({"sub": JETON_STYLES_SUJET, "exp": int(time.time()) + JETON_STYLES_DUREE_S},
                        _JWT_SECRET, algorithm=_JWT_ALGO)
     return {"jeton": jeton, "expire_dans": JETON_STYLES_DUREE_S}

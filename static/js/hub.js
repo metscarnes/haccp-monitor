@@ -692,7 +692,27 @@ function statutEdition(msg, erreur = false) {
   elStatutEdition.hidden = !msg;
 }
 
-function demanderMotDePasse(puis) {
+// Session ouverte avec le mot de passe ADMINISTRATEUR : pas besoin de le redemander.
+async function deverrouillerSansMotDePasse() {
+  if (localStorage.getItem('admin_role') !== 'admin') return false;
+  try {
+    const res = await fetch('/api/hub/disposition/deverrouiller', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+      cache: 'no-store',
+    });
+    if (!res.ok) return false;
+    const data = await res.json();
+    jetonDispo = data.jeton;
+    clearTimeout(minuteurJeton);
+    minuteurJeton = setTimeout(() => { jetonDispo = null; }, (data.expire_dans || 900) * 1000);
+    return true;
+  } catch { return false; }
+}
+
+async function demanderMotDePasse(puis) {
+  if (await deverrouillerSansMotDePasse()) { if (puis) puis(); return; }
   apresDeverrouillage = puis;
   elMdp.value = '';
   elMdpErreur.hidden = true;

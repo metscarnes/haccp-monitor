@@ -277,12 +277,22 @@ def verifier_mot_de_passe_admin(request: Request, password: Optional[str]) -> No
         )
 
 
+def verifier_admin_ou_mot_de_passe(request: Request, password: Optional[str]) -> None:
+    """Déverrouillage d'un écran sensible (CA/marge/stock, style des étiquettes,
+    disposition du Hub) : une session déjà ouverte avec le mot de passe
+    ADMINISTRATEUR suffit — on ne le redemande pas. Session « équipe » (ou mot de
+    passe fourni) : vérification du mot de passe administrateur comme avant."""
+    if not password and role_du_token(request) == "admin":
+        return
+    verifier_mot_de_passe_admin(request, password)
+
+
 # ---------------------------------------------------------------------------
 # Verrous « mot de passe administrateur » sur des données sensibles
 # ---------------------------------------------------------------------------
 # Le CA, la marge et la valeur du stock ne s'affichent qu'après le mot de passe
-# ADMINISTRATEUR, même depuis la session « équipe » de la tablette (et même
-# depuis une session admin restée ouverte). /api/auth/deverrouiller remet une
+# ADMINISTRATEUR depuis la session « équipe » de la tablette (une session déjà
+# ouverte en admin est déverrouillée d'office). /api/auth/deverrouiller remet une
 # autorisation signée, valable quelques minutes, que les pages présentent dans
 # l'en-tête X-Jeton-Admin ; le middleware (main.py) refuse ces API sans elle.
 EN_TETE_VERROU = "X-Jeton-Admin"
@@ -391,7 +401,7 @@ async def deverrouiller(body: DeverrouillerBody, request: Request):
     """Mot de passe administrateur → autorisation temporaire pour un verrou."""
     if body.verrou not in set(VERROUS_API.values()):
         raise HTTPException(status_code=404, detail="Verrou inconnu")
-    verifier_mot_de_passe_admin(request, body.password)
+    verifier_admin_ou_mot_de_passe(request, body.password)
     jeton = jwt.encode({"sub": f"verrou:{body.verrou}", "exp": int(time.time()) + VERROU_DUREE_S},
                        _JWT_SECRET, algorithm=_JWT_ALGO)
     return {"jeton": jeton, "expire_dans": VERROU_DUREE_S}

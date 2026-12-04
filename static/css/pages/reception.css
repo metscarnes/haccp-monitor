@@ -992,11 +992,20 @@ body.rec-body {
 /* ── CONFIRMATION ─────────────────────────────────────────── */
 #rec-step-confirm {
   align-items: center;
-  justify-content: center;
+  /* Centré quand tout tient à l'écran (marges auto du 1er et du dernier élément),
+     mais DÉFILABLE quand les bandeaux prix/unité/facture dépassent : avec
+     justify-content:center + overflow:hidden, le haut de la page était coupé et
+     inaccessible (04/12/2026). */
+  justify-content: flex-start;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   gap: 1.5rem;
   text-align: center;
   padding: 2rem;
 }
+#rec-step-confirm > * { flex-shrink: 0; }
+#rec-step-confirm > :first-child { margin-top: auto; }
+#rec-step-confirm > :last-child  { margin-bottom: auto; }
 .rec-check {
   font-size: 5rem;
   line-height: 1;

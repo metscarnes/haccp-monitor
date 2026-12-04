@@ -141,8 +141,8 @@ async def lire_disposition():
 async def deverrouiller_disposition(body: MotDePasse, request: Request):
     """Vérifie le mot de passe administrateur et remet l'autorisation (15 min)."""
     from jose import jwt
-    from src.api.routes_auth import _JWT_ALGO, _JWT_SECRET, verifier_mot_de_passe_admin
-    verifier_mot_de_passe_admin(request, body.password)
+    from src.api.routes_auth import _JWT_ALGO, _JWT_SECRET, verifier_admin_ou_mot_de_passe
+    verifier_admin_ou_mot_de_passe(request, body.password)
     jeton = jwt.encode({"sub": JETON_DISPOSITION_SUJET,
                         "exp": int(time.time()) + JETON_DISPOSITION_DUREE_S},
                        _JWT_SECRET, algorithm=_JWT_ALGO)

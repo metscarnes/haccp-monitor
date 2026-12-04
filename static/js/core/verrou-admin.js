@@ -46,7 +46,33 @@
     jeton = null;
     try { sessionStorage.removeItem(CLE); } catch (e) {}
     pret = new Promise(function (res) { ouvrir = res; });
-    afficherEcran('Accès refermé après 15 minutes : redonnez le mot de passe.');
+    // Session administrateur : on renouvelle sans rien demander.
+    deverrouillerSansMotDePasse().then(function (ok) {
+      if (!ok) afficherEcran('Accès refermé après 15 minutes : redonnez le mot de passe.');
+    });
+  }
+
+  // Déjà connecté avec le mot de passe ADMINISTRATEUR : le serveur remet
+  // l'autorisation sans le redemander. Session « équipe » : refusé → écran.
+  function deverrouillerSansMotDePasse() {
+    var role = null;
+    try { role = localStorage.getItem('admin_role'); } catch (e) {}
+    if (role !== 'admin') return Promise.resolve(false);
+    var entetes = { 'Content-Type': 'application/json' };
+    try {
+      var t = localStorage.getItem('admin_token');
+      if (t) entetes.Authorization = 'Bearer ' + t;
+    } catch (e) {}
+    return fetchOrigine('/api/auth/deverrouiller', {
+      method: 'POST', headers: entetes, cache: 'no-store',
+      body: JSON.stringify({ verrou: VERROU }),
+    }).then(function (res) {
+      if (!res.ok) return false;
+      return res.json().then(function (d) {
+        memoriser(d.jeton, Date.now() + (d.expire_dans || 900) * 1000);
+        return true;
+      });
+    }).catch(function () { return false; });
   }
 
   // ── fetch : attend le déverrouillage, ajoute l'autorisation ──
@@ -155,6 +181,14 @@
     memoriser(deja.jeton, deja.exp);
   } else {
     document.documentElement.classList.add('verrou-admin-ferme');
-    document.addEventListener('DOMContentLoaded', function () { afficherEcran(''); });
+    var essaiSilencieux = deverrouillerSansMotDePasse();
+    var afficherSiBesoin = function () {
+      essaiSilencieux.then(function (ok) { if (!ok) afficherEcran(''); });
+    };
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', afficherSiBesoin);
+    } else {
+      afficherSiBesoin();
+    }
   }
 })();
