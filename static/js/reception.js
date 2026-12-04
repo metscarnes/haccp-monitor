@@ -6079,7 +6079,7 @@ async function afficherBandeauEcartsPrix(rid) {
     btnOui._appliquer = async () => {
       btnOui.disabled = true; btnNon.disabled = true; btnOui.textContent = '⏳';
       try {
-        await apiFetch(`/api/achats/catalogue/${e.catalogue_fournisseur_id}/appliquer-prix`, {
+        const res = await apiFetch(`/api/achats/catalogue/${e.catalogue_fournisseur_id}/appliquer-prix`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ nouveau_prix_ht: e.prix_constate, reception_id: rid }),
@@ -6087,6 +6087,7 @@ async function afficherBandeauEcartsPrix(rid) {
         ligne.classList.add('rec-prix-maj-done');
         ligne.querySelector('.rec-prix-maj-actions').innerHTML =
           '<span class="rec-prix-maj-ok">✓ Catalogue mis à jour</span>';
+        afficherDiagnosticPrixVente(ligne, res && res.prix_vente_diagnostic);
         await majPrixVente();
       } catch (err) {
         btnOui.disabled = false; btnNon.disabled = false; btnOui.textContent = 'Mettre à jour';
@@ -6120,6 +6121,26 @@ async function afficherBandeauEcartsPrix(rid) {
       majPrixVente();
     },
   })));
+}
+
+// Après une mise à jour du prix d'achat : ce que devient le prix de VENTE de chaque
+// produit relié (proposition, hausse absorbée par l'arrondi, autre achat de
+// référence…). Avant, rien ne s'affichait quand aucune proposition n'était créée.
+function afficherDiagnosticPrixVente(ligne, diag) {
+  if (!diag) return;
+  const info = ligne.querySelector('.rec-prix-maj-info');
+  if (!info) return;
+  const div = document.createElement('div');
+  div.className = 'rec-prix-diag';
+  if (diag.resume) {
+    div.innerHTML = `<span class="rec-prix-diag-muet">💶 ${escHtml(diag.resume)}</span>`;
+  } else {
+    const ICONES = { a_decider: '🔺', absorbee: '＝', baisse_info: '🔻' };
+    div.innerHTML = '💶 Prix de vente :' + (diag.produits || []).map(p =>
+      `<div class="rec-prix-diag-ligne ${p.statut === 'a_decider' ? 'a-decider' : ''}">`
+      + `${ICONES[p.statut] || '·'} <strong>${escHtml(p.nom)}</strong> — ${escHtml(p.message)}</div>`).join('');
+  }
+  info.appendChild(div);
 }
 
 const LIB_UNITE_PRIX = { kg: 'kg', piece: 'pièce', colis: 'colis' };
@@ -6171,11 +6192,12 @@ function carteChangementUnite(p, rid, { garder, applique }) {
     if (u === 'colis') corps.qte_par_colis = val('.rec-unite-qte');
     btn.disabled = true; btn.textContent = '⏳'; erreur.hidden = true;
     try {
-      await apiFetch(`/api/achats/catalogue/${p.catalogue_fournisseur_id}/changer-unite`, {
+      const res = await apiFetch(`/api/achats/catalogue/${p.catalogue_fournisseur_id}/changer-unite`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corps),
       });
       carte.classList.add('rec-prix-maj-done');
       fin(`<span class="rec-prix-maj-ok">✓ Catalogue : ${fmt2(corps.prix_achat_ht)} €/${LIB_UNITE_PRIX[u]}</span>`);
+      afficherDiagnosticPrixVente(carte, res && res.prix_vente_diagnostic);
       applique();
     } catch (err) {
       btn.disabled = false;
@@ -6255,6 +6277,10 @@ function injecterStylesBandeauPrix() {
     }
     .rec-unite-oui { background: #2f7d3a; color: #fff; }
     .rec-unite-jamais { background: transparent; color: #888; text-decoration: underline; }
+    .rec-prix-diag { font-size: .78rem; color: #6b5a3a; margin-top: .3rem; }
+    .rec-prix-diag-ligne { margin-left: .4rem; }
+    .rec-prix-diag-ligne.a-decider { color: #c12828; }
+    .rec-prix-diag-muet { color: #888; }
   `;
   document.head.appendChild(st);
 }

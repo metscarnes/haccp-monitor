@@ -588,6 +588,83 @@ async def _ouvrir_ou_maj_proposition(db, avant: dict, apres: dict, *, origine,
     return cur.lastrowid
 
 
+def _euros(x) -> str:
+    return f"{float(x):.2f}".replace(".", ",") + " €"
+
+
+async def diagnostic_prix_vente(db, catalogue_fournisseur_id: int) -> dict:
+    """Pourquoi un changement de prix d'ACHAT a (ou n'a pas) donné une proposition de
+    prix de VENTE — pour l'afficher au lieu de rester muet (04/12/2026 : « Jambon
+    serrano +6,7 %, aucune proposition », sans explication).
+
+    Une proposition exige : article relié (🔗) à un produit de vente, choisi comme
+    ACHAT DE RÉFÉRENCE de ce produit, produit actif avec un prix, coût calculable, et
+    un nouveau prix arrondi qui diffère vraiment du prix actuel.
+
+    Renvoie {"produits": [{nom, statut, message}], "resume": str} ; statut ∈
+    a_decider | absorbee | baisse_info | autre_reference | sans_reference | inactif |
+    sans_prix | incalculable | inchange.
+    """
+    rows = await db.execute_fetchall(
+        """SELECT DISTINCT v.id AS cv_id, v.nom, v.actif, v.prix_vente_ttc,
+                  gv.ligne_choisie_id, cf.designation AS ref_designation, fo.nom AS ref_fournisseur
+           FROM comparatif_groupe_ligne gl
+           JOIN comparatif_groupe_vente gv ON gv.groupe_id = gl.groupe_id
+           JOIN catalogue_vente v ON v.id = gv.catalogue_vente_id
+           LEFT JOIN catalogue_fournisseur cf ON cf.id = gv.ligne_choisie_id
+           LEFT JOIN fournisseurs fo ON fo.id = cf.fournisseur_id
+           WHERE gl.catalogue_fournisseur_id = ?
+           ORDER BY v.nom""",
+        (catalogue_fournisseur_id,),
+    )
+    if not rows:
+        return {"produits": [], "resume": "Aucun produit de vente relié à cet achat "
+                "(🔗 dans le catalogue achats) : pas de proposition de prix de vente."}
+
+    attente = {p["catalogue_vente_id"]: p
+               for p in (await lister_propositions(db))["propositions"]}
+    couts = await couts_produits(db, cv_ids=[r["cv_id"] for r in rows], actifs_seulement=False)
+    produits = []
+    for r in rows:
+        nom = r["nom"]
+        if not r["actif"]:
+            statut, msg = "inactif", "produit désactivé"
+        elif r["ligne_choisie_id"] is None:
+            statut, msg = "sans_reference", "aucun achat de référence choisi pour sa marge"
+        elif r["ligne_choisie_id"] != catalogue_fournisseur_id:
+            statut = "autre_reference"
+            msg = (f"sa marge se calcule sur un autre achat : {r['ref_designation'] or '?'}"
+                   + (f" ({r['ref_fournisseur']})" if r["ref_fournisseur"] else ""))
+        elif not r["prix_vente_ttc"] or float(r["prix_vente_ttc"]) <= 0:
+            statut, msg = "sans_prix", "pas de prix de vente"
+        elif (couts.get(r["cv_id"]) or {}).get("cout") is None:
+            statut, msg = "incalculable", "coût incalculable (poids d'une pièce manquant ?)"
+        elif r["cv_id"] in attente and attente[r["cv_id"]]["proposition"]:
+            prop = attente[r["cv_id"]]["proposition"]
+            cat = attente[r["cv_id"]]["categorie"]
+            statut = cat
+            if cat == "a_decider":
+                msg = f"proposition : {_euros(prop['prix_actuel_ttc'])} → {_euros(prop['prix_propose_ttc'])}"
+            elif cat == "absorbee":
+                msg = (f"hausse absorbée : une fois arrondi, le prix reste {_euros(prop['prix_actuel_ttc'])} "
+                       f"(prix exact {_euros(prop['prix_exact_ttc'])})")
+            else:
+                msg = f"baisse : {_euros(prop['prix_actuel_ttc'])} → {_euros(prop['prix_propose_ttc'])} (pour info)"
+        else:
+            # Cas réel 04/12/2026 (jambon serrano) : 49,90 € fixé quand l'achat était à
+            # 10,00 €/kg ; baisses ignorées (prix gardé), puis retour à 10,00 → +6,7 %
+            # par rapport à la semaine d'avant, mais marge identique à celle choisie.
+            statut = "inchange"
+            cout = couts[r["cv_id"]]["cout"]
+            pv = float(r["prix_vente_ttc"])
+            prix_ref, cout_ref = await _reference_marge(db, r["cv_id"], pv, cout)
+            msg = (f"pas de changement : {_euros(prix_ref)} a été fixé pour un achat à "
+                   f"{_euros(cout_ref)}, et l'achat est revenu à {_euros(cout)} "
+                   f"(même marge qu'à ce moment-là)")
+        produits.append({"catalogue_vente_id": r["cv_id"], "nom": nom, "statut": statut, "message": msg})
+    return {"produits": produits, "resume": None}
+
+
 async def lister_propositions(db, *, reception_id=None, statut: Optional[str] = "en_attente") -> dict:
     """Propositions (par défaut en attente), avec le calcul à jour : prix actuel, coût
     actuel de l'achat de référence et réglages d'arrondi du moment.

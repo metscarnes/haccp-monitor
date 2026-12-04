@@ -597,3 +597,54 @@ async def test_reglages_arrondi(app_client, db):
     assert r.status_code == 422
     r = await app_client.put("/api/vente/reglages-prix", json={"terminaison": 1.5})
     assert r.status_code == 422
+
+
+# ───────────────────────────────────────────────────────────────────────────
+#  Diagnostic « pourquoi pas de proposition » (04/12/2026, jambon serrano +6,7 %)
+# ───────────────────────────────────────────────────────────────────────────
+
+def _diag(res):
+    return {p["nom"]: p["statut"] for p in res["prix_vente_diagnostic"]["produits"]}
+
+
+async def test_diagnostic_achat_non_relie(app_client, db):
+    fid = await _fournisseur(app_client, "Dipsa Test")
+    serrano = await _article(app_client, fid, "070113", "Jambon serrano", prix_achat_ht=9.37,
+                             format_prix="kg")
+    res = await _appliquer(app_client, serrano, 10.0)
+    assert res["propositions_prix_vente"] == []
+    assert "Aucun produit de vente relié" in res["prix_vente_diagnostic"]["resume"]
+
+
+async def test_diagnostic_proposition_et_autre_reference(app_client, db):
+    s = await _scenario(app_client)
+    # Un pot-au-feu contient aussi la cuisse dans son groupe, mais sa référence est la tende.
+    pot = await _produit_vente(app_client, "Pot-au-feu", prix_vente_ttc=14.90,
+                               tva_percent=5.5, unite_vente="kg")
+    await _relier(app_client, pot, [s["b"], s["a"]], reference=s["b"])
+    res = await _appliquer(app_client, s["a"], 11.0)        # cuisse 9,80 → 11,00 €/kg
+    d = _diag(res)
+    assert d["Steak haché"] == "a_decider" and d["Bourguignon"] == "a_decider"
+    assert d["Pot-au-feu"] == "autre_reference"
+    msg = {p["nom"]: p["message"] for p in res["prix_vente_diagnostic"]["produits"]}
+    assert "Tende de tranche" in msg["Pot-au-feu"]
+
+
+async def test_diagnostic_hausse_absorbee_par_l_arrondi(app_client, db):
+    s = await _scenario(app_client)
+    res = await _appliquer(app_client, s["a"], 9.81)        # +1 ct/kg : le ,90 ne bouge pas
+    d = _diag(res)
+    assert d["Steak haché"] == "absorbee"
+    msg = {p["nom"]: p["message"] for p in res["prix_vente_diagnostic"]["produits"]}
+    assert "18,90 €" in msg["Steak haché"]
+
+
+async def test_diagnostic_retour_au_cout_du_prix_fixe(app_client, db):
+    # Cas réel jambon serrano : prix fixé à 10,00 €/kg, baisse à 9,37 (prix gardé),
+    # retour à 10,00 → +6,7 % vs la semaine d'avant, mais rien à proposer.
+    s = await _scenario(app_client)
+    await _appliquer(app_client, s["a"], 9.372)
+    res = await _appliquer(app_client, s["a"], 9.80)
+    p = {x["nom"]: x for x in res["prix_vente_diagnostic"]["produits"]}["Steak haché"]
+    assert p["statut"] == "inchange"
+    assert "18,90 €" in p["message"] and "9,80 €" in p["message"]

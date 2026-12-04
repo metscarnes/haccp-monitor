@@ -5566,9 +5566,13 @@ async def appliquer_prix_catalogue(catalogue_id: int, body: AppliquerPrixBody):
                     (catalogue_id,),
                 )
             await db.commit()
+        # Dire POURQUOI il y a (ou pas) une proposition de prix de vente.
+        from src.prix_vente import diagnostic_prix_vente
+        diagnostic = await diagnostic_prix_vente(db, catalogue_id)
     return {"ok": True, "catalogue_fournisseur_id": catalogue_id,
             "ancien_prix_ht": ancien, "nouveau_prix_ht": body.nouveau_prix_ht,
-            "propositions_prix_vente": suivi.propositions}
+            "propositions_prix_vente": suivi.propositions,
+            "prix_vente_diagnostic": diagnostic}
 
 
 # ───────────────────────────────────────────────────────────────────────────
@@ -5719,7 +5723,10 @@ async def changer_unite_catalogue(catalogue_id: int, body: ChangerUniteBody):
                     (catalogue_id, body.reception_id),
                 )
             await db.commit()
+        from src.prix_vente import diagnostic_prix_vente
+        diagnostic = await diagnostic_prix_vente(db, catalogue_id)
     return {"ok": True, "catalogue_fournisseur_id": catalogue_id,
+            "prix_vente_diagnostic": diagnostic,
             "ancien_format": art["format_prix"], "ancien_prix_ht": art["prix_achat_ht"],
             "format_prix": fmt, "prix_achat_ht": body.prix_achat_ht,
             "propositions_prix_vente": suivi.propositions}
