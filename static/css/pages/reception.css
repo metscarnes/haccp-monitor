@@ -1938,6 +1938,11 @@ body.rec-body {
   font-size: .8rem;
   font-weight: 600;
 }
+/* Correction faite automatiquement par l'OCR (unité, poids) : simple information */
+.rec-batch-ocr-alerte.rec-batch-ocr-info {
+  background: #EEF4FF;
+  color: #1F4E9E;
+}
 
 /* Note d'écart de prix vs catalogue (sous le champ Prix d'achat) */
 .rec-batch-prix-info { margin-top: .25rem; min-height: 1em; }

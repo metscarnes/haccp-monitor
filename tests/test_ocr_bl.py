@@ -166,3 +166,126 @@ def test_fournisseur_inconnu_sans_consigne_ni_rotation(faux):
     import base64
     img = Image.open(io.BytesIO(base64.b64decode(f.appels[0]["images"][0]["source"]["data"])))
     assert img.size == (40, 20)
+
+
+# ---------------------------------------------------------------------------
+# Décalage de lignes en changement de page + corrections prix (banc 04/12/2026,
+# BL Saveurs 0777668 photographié : la sous-ligne « lot dlc » orpheline en haut
+# de la page 2 était donnée au 1er article, puis tout glissait d'un cran).
+# ---------------------------------------------------------------------------
+
+def _art(d, kg, pu, mt, dlc=None, kd=None, q=1, u="kg"):
+    return {"d": d, "r": None, "l": None, "dlc": dlc, "dluo": None, "kg": kg, "q": q,
+            "pu": pu, "u": u, "mt": mt, "kd": kd, "c": "h"}
+
+
+def test_dlc_decalees_en_haut_de_page_sont_realignees(faux):
+    faux({
+        1: {"f": "Saveurs", "bl": "0777668", "date": "04/12/2026", "L": [
+            _art("005139 Quiche lorraine", 1.44, 14.9, 14.9, u="piece"),   # dlc en page 2
+        ]},
+        2: {"f": None, "bl": None, "date": None, "L": [
+            # le modèle a donné la sous-ligne orpheline (1,440 kg) au pâté, etc.
+            _art("006659 Pate tete", 2.5, 8.95, 22.38, dlc="19/12/26", kd=1.44),
+            _art("006836 Puree", 14.328, 7.85, 112.47, dlc="17/12/26", kd=2.5, q=4),
+            _art("011920 Francfort", 8.232, 10.12, 83.31, dlc="14/12/26", kd=14.328, q=4),
+        ]},
+    })
+    data = ocr_bl.extraire_bl([_jpeg(), _jpeg()], "Saveurs d'Antoine")
+    dlc = {l["designation"]: l["dlc"] for l in data["lignes"]}
+    assert len(data["lignes"]) == 4
+    assert dlc["005139 Quiche lorraine"] == "2026-12-19"     # orpheline rendue à la quiche
+    assert dlc["006659 Pate tete"] == "2026-12-17"
+    assert dlc["006836 Puree"] == "2026-12-14"
+    francfort = data["lignes"][-1]
+    assert francfort["dlc"] is None and francfort["dlc_suspecte"]  # sa DLC n'a pas été lue
+    assert data["lignes"][1]["dlc_suspecte"] and "réalignée" in data["lignes"][1]["alerte"]
+    # poids et prix (lus sur la ligne de l'article) intacts
+    assert [l["poids_kg"] for l in data["lignes"]] == [1.44, 2.5, 14.328, 8.232]
+    assert not any(l["prix_suspect"] for l in data["lignes"])
+
+
+def test_suite_sans_prix_completee_sur_article_precedent(faux):
+    faux({
+        1: {"f": "Saveurs", "bl": "1", "date": "04/12/2026", "L": [
+            _art("005139 Quiche lorraine", 1.44, 14.9, 14.9, u="piece")]},
+        2: {"f": None, "bl": None, "date": None, "L": [
+            _art("(suite)", 1.44, None, None, dlc="19/12/26", kd=1.44),
+            _art("006659 Pate tete", 2.5, 8.95, 22.38, dlc="17/12/26", kd=2.5)]},
+    })
+    data = ocr_bl.extraire_bl([_jpeg(), _jpeg()], "Saveurs d'Antoine")
+    assert [(l["designation"], l["dlc"]) for l in data["lignes"]] == [
+        ("005139 Quiche lorraine", "2026-12-19"), ("006659 Pate tete", "2026-12-17")]
+
+
+def _controle(*lignes):
+    groupe = [ocr_bl._depuis_compact({"L": [l]})["lignes"][0] for l in lignes]
+    ocr_bl._controler_prix_article(groupe)
+    return groupe
+
+
+def test_correction_unite_piece():
+    l, = _controle(_art("Cordon bleu", 2.7, 14.95, 44.85, q=3, u="kg"))
+    assert (l["unite_prix"], l["prix_suspect"]) == ("piece", False)
+    assert "pièce" in l["alerte_prix"]
+
+
+def test_correction_poids_depuis_montant():
+    l, = _controle(_art("Boudin blanc", 4.529, 9.3, 42.71, kd=4.592))  # chiffres inversés
+    assert (l["poids_kg"], l["prix_suspect"]) == (4.592, False)
+    assert "4.529" in l["alerte_prix"]
+    l, = _controle(_art("Boudin blanc", 4.529, 9.3, 42.71))           # sans sous-ligne
+    assert l["poids_kg"] == 4.592
+
+
+def test_pas_de_correction_si_poids_sans_rapport():
+    l, = _controle(_art("Boudin blanc", 1.2, 9.3, 42.71))
+    assert l["poids_kg"] == 1.2 and l["prix_suspect"] is True
+
+
+def test_lots_multiples_controles_sur_le_cumul():
+    g = _controle(_art("Merguez", 2.0, 10.0, 45.0, kd=2.0),
+                  _art("Merguez", 2.5, 10.0, None, kd=2.5))
+    assert not any(l["prix_suspect"] or l["alerte_prix"] for l in g)
+
+
+def test_ligne_coherente_inchangee():
+    l, = _controle(_art("Merguez", 2.32, 13.2, 30.62, kd=2.32))
+    assert (l["poids_kg"], l["prix_suspect"], l["alerte_prix"]) == (2.32, False, None)
+
+
+def test_article_coupe_par_la_page_sans_dlc_signale(faux):
+    faux({
+        1: {"f": "Saveurs", "bl": "1", "date": "04/12/2026", "L": [
+            _art("004705 Confit canard", 1.25, 5.35, 26.75, dlc="24/03/27", kd=1.25, q=5, u="piece"),
+            _art("005139 Quiche lorraine", 1.44, 14.9, 14.9, u="piece")]},
+        2: {"f": None, "bl": None, "date": None, "L": [   # sous-ligne orpheline non lue
+            _art("006659 Pate tete", 2.5, 8.95, 22.38, dlc="17/12/26", kd=2.5)]},
+    })
+    data = ocr_bl.extraire_bl([_jpeg(), _jpeg()], "Saveurs d'Antoine")
+    quiche = data["lignes"][1]
+    assert quiche["dlc"] is None and quiche["dlc_suspecte"] and "à saisir" in quiche["alerte"]
+    assert not data["lignes"][2]["dlc_suspecte"]
+
+
+def test_ligne_repetee_vide_retiree():
+    a = ocr_bl._depuis_compact({"L": [
+        _art("006224 Museau", 1.834, 6.99, 12.82, dlc="24/12/26", kd=1.834),
+        _art("006224 Museau", 1.834, None, None)]})["lignes"]
+    assert len(ocr_bl._retirer_doublons(a)) == 1
+
+
+def test_derniere_sous_ligne_sur_ligne_en_trop(faux):
+    faux({1: {"f": "Saveurs", "bl": "1", "date": "04/12/2026", "L": [
+        _art("018384 Pyramide", 1.993, 21.65, 43.15, dlc="11/12/26", kd=1.2),
+        _art("006224 Museau", 1.834, 6.99, 12.82, dlc="18/12/26", kd=1.993),
+        _art("(suite)", 1.834, None, None, dlc="24/12/26", kd=1.834)]}})
+    data = ocr_bl.extraire_bl([_jpeg()], "Saveurs d'Antoine")
+    assert [(l["designation"], l["dlc"]) for l in data["lignes"]] == [
+        ("018384 Pyramide", "2026-12-18"), ("006224 Museau", "2026-12-24")]
+
+
+def test_ecart_qui_n_est_pas_une_faute_de_lecture_non_corrige():
+    # Dipsa : montant avant remise (140,72) vs P.U. Net 13,9488 × 8,676 kg
+    l, = _controle(_art("JAMBON ROSTELLO", 8.676, 13.9488, 140.72))
+    assert l["poids_kg"] == 8.676 and l["prix_suspect"] is True

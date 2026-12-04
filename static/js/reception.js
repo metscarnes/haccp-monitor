@@ -3918,12 +3918,14 @@ function _appliquerOcrSurCarte(etat, l) {
   if (l.montant_ligne != null) {
     etat.montantBl = Math.round(((etat.montantBl || 0) + Number(l.montant_ligne)) * 100) / 100;
   }
-  // Une incohérence prix×quantité détectée par l'OCR rend la carte « à vérifier ».
-  if (l.prix_suspect && l.alerte_prix && !carte.querySelector('.rec-batch-ocr-alerte-prix')) {
-    carte.classList.add('rec-batch-ocr-suspect');
+  // Prix × quantité ≠ montant du BL : soit l'OCR a pu corriger (unité, poids
+  // recalculé depuis le montant → note ℹ), soit non (carte « à vérifier » ⚠️).
+  if (l.alerte_prix && !carte.querySelector('.rec-batch-ocr-alerte-prix')) {
+    if (l.prix_suspect) carte.classList.add('rec-batch-ocr-suspect');
     const note = document.createElement('div');
-    note.className = 'rec-batch-ocr-alerte rec-batch-ocr-alerte-prix';
-    note.textContent = `⚠️ ${l.alerte_prix}`;
+    note.className = 'rec-batch-ocr-alerte rec-batch-ocr-alerte-prix'
+      + (l.prix_suspect ? '' : ' rec-batch-ocr-info');
+    note.textContent = `${l.prix_suspect ? '⚠️' : 'ℹ️'} ${l.alerte_prix}`;
     carte.querySelector('.rec-batch-champs')?.before(note);
   }
 
@@ -3957,7 +3959,7 @@ function _appliquerOcrSurCarte(etat, l) {
 
   if (l.dlc_suspecte && !fauxSuspectAbattage) {
     carte.classList.add('rec-batch-ocr-suspect');
-    if (l.alerte && !carte.querySelector('.rec-batch-ocr-alerte')) {
+    if (l.alerte && !carte.querySelector('.rec-batch-ocr-alerte:not(.rec-batch-ocr-alerte-prix)')) {
       const note = document.createElement('div');
       note.className = 'rec-batch-ocr-alerte';
       note.textContent = `⚠️ ${l.alerte} — à vérifier`;
@@ -4126,6 +4128,7 @@ function serialiserCarte(etat) {
     suspect: c.classList.contains('rec-batch-ocr-suspect'),
     alertes: [...c.querySelectorAll('.rec-batch-ocr-alerte')].map(n => ({
       texte: n.textContent, prix: n.classList.contains('rec-batch-ocr-alerte-prix'),
+      info: n.classList.contains('rec-batch-ocr-info'),
     })),
   };
 }
@@ -4221,7 +4224,8 @@ function restaurerCarte(d) {
   if (d.suspect) c.classList.add('rec-batch-ocr-suspect');
   (d.alertes || []).forEach(a => {
     const note = document.createElement('div');
-    note.className = 'rec-batch-ocr-alerte' + (a.prix ? ' rec-batch-ocr-alerte-prix' : '');
+    note.className = 'rec-batch-ocr-alerte' + (a.prix ? ' rec-batch-ocr-alerte-prix' : '')
+      + (a.info ? ' rec-batch-ocr-info' : '');
     note.textContent = a.texte;
     c.querySelector('.rec-batch-champs')?.before(note);
   });

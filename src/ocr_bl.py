@@ -71,11 +71,16 @@ _SCHEMA = {
                     # refusé par la validation stricte des structured outputs. Normalisé en Python.
                     "unite_prix":    {"type": ["string", "null"]},
                     "montant_ligne": {"type": ["number", "null"]},
+                    # Poids écrit sur la sous-ligne lot/DLC (quand elle est séparée de
+                    # l'article) : sert à vérifier en Python que la DLC est rattachée
+                    # au bon article (cf. _realigner_dlc_page).
+                    "poids_dlc_kg":  {"type": ["number", "null"]},
                     "confiance":     {"type": "string", "enum": ["haute", "moyenne", "basse"]},
                 },
                 "required": ["designation", "reference", "numero_lot", "dlc_brut",
                              "dluo_brut", "poids_kg", "quantite",
-                             "prix_unitaire", "unite_prix", "montant_ligne", "confiance"],
+                             "prix_unitaire", "unite_prix", "montant_ligne", "poids_dlc_kg",
+                             "confiance"],
                 "additionalProperties": False,
             },
         },
@@ -95,6 +100,7 @@ Extrais, article par article, les informations de traçabilité. Pour chaque art
 - prix_unitaire : le prix unitaire HORS TAXES de cet article (un seul nombre, sans le symbole €)
 - unite_prix : l'unité à laquelle se rapporte ce prix unitaire — "kg" si c'est un prix au kilo, "piece" si c'est un prix à la pièce/à l'unité, "colis" si c'est un prix au colis/carton. C'est l'information qui dit "ce prix, c'est par quoi". Si tu ne peux pas la déterminer avec certitude, mets null.
 - montant_ligne : le montant total HORS TAXES de la ligne (prix × quantité/poids), tel qu'écrit sur le BL
+- poids_dlc_kg : si le lot/la DLC de l'article est sur une SOUS-LIGNE séparée qui porte aussi un poids (ex. « lot dlc 11/12/26  2 p. 4,592 kg »), recopie ce poids-là, tel qu'écrit sur la sous-ligne dont tu as pris la DLC ; sinon null
 
 POINT CRITIQUE — appariement DLC ↔ article :
 Sur certains BL, le lot et la DLC d'un article sont écrits sur une LIGNE SÉPARÉE (souvent juste en dessous de l'article, parfois préfixée "lot"). Cette DLC/ce lot appartiennent à l'article AUQUEL ILS SE RAPPORTENT visuellement (le plus proche, en général juste au-dessus) — surtout PAS à l'article suivant. Vérifie l'alignement avant d'associer : ne décale jamais une DLC d'un article à l'autre. En cas de doute sur l'appariement, baisse la "confiance" de la ligne plutôt que de risquer une erreur.
@@ -130,12 +136,22 @@ Réponds uniquement via le format structuré demandé."""
 # ---------------------------------------------------------------------------
 
 _CONSIGNES_FOURNISSEUR = {
-    "saveurs": """Document SAVEURS D'ANTOINE (traiteur / charcuterie), « FACTURE LIVRAISON » souvent sur 2 ou 3 pages. Le n° de BL est sur la ligne « BL n° : 0745721 Votre Commande du … ».
-Colonnes : DESIGNATION PRODUIT (code 6 chiffres + libellé, parfois sur 2 lignes) | QTE CMD | QTE LIVREE en UCde | QTE LIVREE en UF | UF | PRIX BRUT | REMISES | PRIX NET | Montant H.T | TVA.
-Sous chaque article, une ou plusieurs sous-lignes en italique « lot [numéro] dlc jj/mm/aa  N p. X,XXX kg » : produis UNE ligne par sous-ligne, avec SA dlc, quantite = N et poids_kg = X de CETTE sous-ligne.
-Le numéro de lot est presque toujours VIDE (seul le mot « lot » est imprimé) → numero_lot null ; ne prends jamais le code article ni un autre nombre pour un lot.
-prix_unitaire = PRIX NET (un « P » devant signale une promo, ignore-le) ; unite_prix = colonne UF (KG → "kg", SCHT/BQT/PIECE/SEAU/COL/ECU/TER → "piece") ; montant_ligne = Montant H.T sur la première sous-ligne de l'article seulement, null sur les suivantes.
-Ignore « Poids : … - Pièces : … », les totaux, conditions et mentions.""",
+    # Deux mises en page : « BON DE LIVRAISON » (NB COL / NB PIECES / POIDS NET /
+    # UF, depuis mi-octobre 2026) et l'ancienne « FACTURE LIVRAISON ». Le poids
+    # se lit sur la LIGNE DE L'ARTICLE (même ligne que prix et montant) : le lire
+    # sur la sous-ligne « lot dlc … N p. X kg » décalait tout d'un cran dès
+    # qu'une sous-ligne orpheline ouvrait la page (banc 04/12/2026).
+    "saveurs": """Document SAVEURS D'ANTOINE (traiteur / charcuterie), souvent sur 2 ou 3 pages.
+Mise en page actuelle « BON DE LIVRAISON » : n° de BL = « N° Pièce » (7 chiffres), date = « Date » de l'en-tête.
+Colonnes : DESIGNATION PRODUIT | QTE CDE | PCB | NB COL | NB PIECES | POIDS NET | UF | PRIX | REMISE | PRIX NET | Montant H.T | TVA.
+(Ancienne mise en page « FACTURE LIVRAISON » : n° sur « BL n° : … », colonnes QTE CMD | QTE LIVREE en UCde | QTE LIVREE en UF | UF | PRIX BRUT | REMISES | PRIX NET | Montant H.T ; là, NB PIECES = QTE LIVREE en UCde et POIDS NET = QTE LIVREE en UF.)
+UN ARTICLE COMMENCE TOUJOURS PAR UN CODE À 6 CHIFFRES (ex. 000033). Son libellé peut continuer sur la ligne d'en dessous (sans code) : ce n'est pas un nouvel article.
+Tout se lit sur LA LIGNE DE L'ARTICLE : quantite = NB PIECES, poids_kg = POIDS NET, prix_unitaire = PRIX NET (un « P » à côté signale une promo, ignore-le), unite_prix = colonne UF (KG → "kg" ; BQT/PCH/PIECE/SCHT/SEAU/COL/TER/PLAT… → "piece"), montant_ligne = Montant H.T.
+Sous l'article, une sous-ligne « lot  dlc jj/mm/aa  N p. X,XXX kg » donne la DLC de CET article (celui juste AU-DESSUS) : dlc_brut = sa dlc, poids_dlc_kg = son « X kg ». Le numéro de lot est VIDE (seul le mot « lot » est imprimé) → numero_lot null ; ne prends jamais le code article ni un autre nombre pour un lot.
+Cas rare : un article avec PLUSIEURS sous-lignes dlc → une ligne par sous-ligne, avec quantite = N et poids_kg = X de CETTE sous-ligne, prix_unitaire sur chacune, montant_ligne sur la première seulement.
+PIÈGE DE CHANGEMENT DE PAGE : une page peut COMMENCER par une sous-ligne « lot dlc … » placée AVANT le premier code article : elle appartient au DERNIER article de la page précédente, JAMAIS au premier article de la page. Ne l'oublie pas : produis-la comme une ligne à part (designation "(suite)", sa dlc, son poids en poids_kg et poids_dlc_kg, prix et montant null). De même, le dernier article d'une page peut n'avoir sa sous-ligne dlc qu'en haut de la page suivante (laisse alors dlc_brut à null).
+Contrôle avant de répondre : PRIX NET × POIDS NET (UF = KG) ou PRIX NET × NB PIECES (autre UF) ≈ Montant H.T, et le « X kg » de la sous-ligne dlc = POIDS NET de l'article au-dessus. Sinon tu as décalé une ligne : relis.
+Ignore « Total Colis », « Total Poids Net », « Poids : … - Pièces : … », les bases TVA, conditions et mentions.""",
     "bourdicaud": """Document BOURDICAUD (volailles). C'est souvent la FACTURE qui sert de BL ; le n° de BL est sur la ligne "BL N° xxxxxxxx du jj/mm/aaaa" au-dessus des articles.
 Colonnes : CODE | DESIGNATION | EAN13 | QTE | POIDS | COLIS | PRIX BASE | UN | P.U. H.T. | MONTANT H.T.
 Sous chaque article, une ligne en italique "LOT <numéro>   DLC <jj/mm/aaaa>" (suivie de qte/poids/colis répétés) : ce lot et cette DLC appartiennent à l'article JUSTE AU-DESSUS.
@@ -143,7 +159,8 @@ Les lignes "Né, élevé, abattu…", "Produit …", "Poulet JA …" sont des me
 prix_unitaire = P.U. H.T. ; unite_prix = colonne UN (KG → "kg"). Ignore les annotations manuscrites.""",
     "dipsa": """Document DIPSA (charcuterie / traiteur). Le fichier peut contenir plusieurs BL ("Bon de livraison 0165xxxx").
 Colonnes : Article (code 6 chiffres) | DESIGNATION | T | NOMBRE | Quantité | LOT | D.L.C. | P.U. Net | MT NET. Tout tient sur UNE ligne par article :
-NOMBRE "1 P" = quantité (pièces) ; Quantité "4,288 K" = poids en kg ; LOT = 7 chiffres (parfois une lettre + chiffres, ex. A024217) ; D.L.C. au format jj/mm/aa ; P.U. Net "x,xxxx /K" = prix au kg.
+NOMBRE "1 P" = quantité (pièces) ; Quantité "4,288 K" = poids en kg ; LOT = 7 chiffres (parfois une lettre + chiffres, ex. A024217) ; D.L.C. au format jj/mm/aa ; P.U. Net "x,xxxx /K" = prix au kg (prix_unitaire).
+REMISE : quand l'article est suivi d'une ligne « -14,0000 % Base : 140,72 EUR -19,70 », le MONT. de l'article est AVANT remise ; montant_ligne = MONT. − remise (ici 140,72 − 19,70 = 121,02), qui doit égaler P.U. Net × Quantité.
 Une ligne de type T = "M" (manquant) n'a ni lot ni poids : ne la produis pas. Ignore "Date de commande", "Préparé pour", "01 FRAIS/SEC", les totaux et récapitulatifs.""",
     "elivia": """Document ELIVIA / SELVI (viande).
 Chaque article = une ligne en gras (désignation, code "Produit VL" ex. 07991-07, Colis, Pièces, Poids net, Poids fact, PU base, PU net "13.3500K" = €/kg, Montant HT), puis un sous-tableau avec UN LOT PAR LIGNE : "N° lot" (ex. AL60046992 ; "N° tuerie" pour les carcasses), "Poids" du lot, et "DLC / DLUO" (jj/mm/aaaa).
@@ -196,7 +213,7 @@ def _pivoter_jpeg(jpeg: bytes, angle: int) -> bytes:
 _CLES_COURTES = {
     "d": "designation", "r": "reference", "l": "numero_lot", "dlc": "dlc_brut", "dluo": "dluo_brut",
     "kg": "poids_kg", "q": "quantite", "pu": "prix_unitaire", "u": "unite_prix",
-    "mt": "montant_ligne", "c": "confiance",
+    "mt": "montant_ligne", "kd": "poids_dlc_kg", "c": "confiance",
 }
 _CONFIANCE_COURTE = {"h": "haute", "m": "moyenne", "b": "basse"}
 _PROPS_LIGNE = _SCHEMA["properties"]["lignes"]["items"]["properties"]
@@ -227,7 +244,8 @@ _SCHEMA_COMPACT = {
 _NOTE_COMPACT = (
     "\n\nFORMAT DE SORTIE COMPACT (clés courtes) : f=fournisseur, bl=numero_bl, date=date_bl_brut, L=lignes ; "
     "dans chaque ligne : d=designation, r=reference, l=numero_lot, dlc=dlc_brut, dluo=dluo_brut, kg=poids_kg, "
-    "q=quantite, pu=prix_unitaire, u=unite_prix, mt=montant_ligne, c=confiance (h=haute, m=moyenne, b=basse)."
+    "q=quantite, pu=prix_unitaire, u=unite_prix, mt=montant_ligne, kd=poids_dlc_kg, "
+    "c=confiance (h=haute, m=moyenne, b=basse)."
 )
 
 _DESIGNATION_SUITE = "(suite)"
@@ -237,28 +255,141 @@ def _depuis_compact(d: dict) -> dict:
     """Remet une réponse compacte au format complet de _SCHEMA."""
     lignes = []
     for l in d.get("L", []):
-        ligne = {_CLES_COURTES[k]: v for k, v in l.items() if k in _CLES_COURTES}
+        ligne = {long: l.get(court) for court, long in _CLES_COURTES.items()}
         ligne["confiance"] = _CONFIANCE_COURTE.get(l.get("c"), "basse")
         lignes.append(ligne)
     return {"fournisseur": d.get("f"), "numero_bl": d.get("bl"), "date_bl_brut": d.get("date"), "lignes": lignes}
 
 
-def _fusionner_pages(pages: list[dict]) -> dict:
+_TOL_KG = 0.0015  # deux poids lus « égaux » (arrondi au gramme près)
+_CHAMPS_DLC = ("numero_lot", "dlc_brut", "dluo_brut", "poids_dlc_kg")
+
+
+def _meme_poids(a, b) -> bool:
+    return a is not None and b is not None and abs(float(a) - float(b)) <= _TOL_KG
+
+
+def _sans_dlc(ligne: dict) -> bool:
+    return not (ligne.get("dlc_brut") or ligne.get("dluo_brut") or ligne.get("numero_lot"))
+
+
+def _retirer_doublons(lignes: list[dict]) -> list[dict]:
+    """Retire une ligne vide répétée (même article, même poids, sans prix,
+    montant, lot ni DLC) — le modèle double parfois la dernière ligne d'une page."""
+    garde: list[dict] = []
+    for l in lignes:
+        p = garde[-1] if garde else None
+        meme = p and (l.get("designation") == p.get("designation")
+                      or (l.get("designation") or "").strip().lower() == _DESIGNATION_SUITE)
+        if (meme and _sans_dlc(l)
+                and l.get("prix_unitaire") is None and l.get("montant_ligne") is None
+                and _meme_poids(l.get("poids_kg"), p.get("poids_kg"))):
+            continue
+        garde.append(l)
+    return garde
+
+
+def _realigner_dlc_page(lignes: list[dict]) -> dict | None:
+    """Rattache chaque sous-ligne lot/DLC au bon article d'UNE page.
+
+    Quand le lot/la DLC est imprimé sur une sous-ligne qui répète le poids
+    (Saveurs : « lot dlc 11/12/26  2 p. 4,592 kg »), le modèle recopie ce poids
+    dans poids_dlc_kg. Il doit égaler le poids de l'article. Si ce n'est pas le
+    cas, le modèle a décalé les sous-lignes d'un cran (typiquement : sous-ligne
+    orpheline en haut de page, rattachée à tort au premier article, puis tout
+    glisse). On réapparie alors dans l'ordre de la page, au poids :
+      - une sous-ligne qui ne colle à aucun article est « orpheline » : elle est
+        renvoyée pour être rattachée au dernier article de la page précédente ;
+      - un article sans sous-ligne retrouvée perd sa DLC (vide + alerte) plutôt
+        que d'en garder une fausse.
+
+    Modifie `lignes` sur place. Returns: la sous-ligne orpheline de tête de page
+    (dict des _CHAMPS_DLC) ou None.
+    """
+    if not any(l.get("poids_dlc_kg") is not None and l.get("poids_kg") is not None
+               and not _meme_poids(l["poids_dlc_kg"], l["poids_kg"]) for l in lignes):
+        return None  # tout est cohérent (ou rien à vérifier)
+
+    subs = [{k: l.get(k) for k in _CHAMPS_DLC} for l in lignes]
+    n = len(lignes)
+    affecte: dict[int, int | None] = {}
+    orpheline = None
+    i = j = 0
+    while i < n:
+        if j >= n:
+            affecte[i] = None
+            i += 1
+        elif _meme_poids(subs[j]["poids_dlc_kg"], lignes[i].get("poids_kg")):
+            affecte[i] = j
+            i += 1
+            j += 1
+        elif j + 1 < n and _meme_poids(subs[j + 1]["poids_dlc_kg"], lignes[i].get("poids_kg")):
+            # sous-ligne j sans article ici : orpheline de tête de page si c'est la 1re
+            if j == 0:
+                orpheline = subs[0]
+            j += 1
+        elif i + 1 < n and _meme_poids(subs[j]["poids_dlc_kg"], lignes[i + 1].get("poids_kg")):
+            affecte[i] = None  # article dont la sous-ligne n'a pas été vue
+            i += 1
+        else:
+            affecte[i] = None if subs[j]["poids_dlc_kg"] is not None else j
+            i += 1
+            j += 1
+
+    for i, ligne in enumerate(lignes):
+        j = affecte.get(i)
+        if j == i:
+            continue
+        src = subs[j] if j is not None else {k: None for k in _CHAMPS_DLC}
+        for k in _CHAMPS_DLC:
+            ligne[k] = src[k]
+        if j is None:
+            ligne["alerte_dlc_ocr"] = "DLC non retrouvée sur le BL (lignes décalées) : à saisir"
+            ligne["confiance"] = "basse"
+        else:
+            ligne["alerte_dlc_ocr"] = "DLC réalignée sur le bon article (lecture décalée corrigée)"
+            if ligne.get("confiance") == "haute":
+                ligne["confiance"] = "moyenne"
+    return orpheline
+
+
+def _fusionner_pages(pages: list[dict], orphelines: list[dict | None] | None = None) -> dict:
     """Fusionne les résultats page par page en un seul BL.
 
     En-tête : première valeur non vide. Une sous-ligne en haut de page qui
     prolonge l'article de la page précédente arrive avec la désignation
-    « (suite) » : on lui redonne la désignation du dernier article vu.
+    « (suite) » (ou a été détachée par _realigner_dlc_page → `orphelines`) :
+    si le dernier article n'a pas encore de lot/DLC, elle les lui donne (même
+    article, même lot) ; sinon c'est un lot de plus de cet article.
     """
+    orphelines = orphelines or [None] * len(pages)
     data = {k: next((p.get(k) for p in pages if p.get(k)), None)
             for k in ("fournisseur", "numero_bl", "date_bl_brut")}
     lignes: list[dict] = []
-    for p in pages:
+    fins_de_page: list[dict] = []   # dernier article de chaque page sauf la dernière
+    for num, (p, orph) in enumerate(zip(pages, orphelines)):
+        if num and lignes:
+            fins_de_page.append(lignes[-1])
+        if orph and lignes and _sans_dlc(lignes[-1]) and (
+                orph.get("poids_dlc_kg") is None or _meme_poids(orph["poids_dlc_kg"], lignes[-1].get("poids_kg"))):
+            for k in _CHAMPS_DLC:
+                lignes[-1][k] = orph[k]
         for ligne in p.get("lignes", []):
             if (ligne.get("designation") or "").strip().lower() == _DESIGNATION_SUITE and lignes:
-                ligne["designation"] = lignes[-1]["designation"]
-                ligne["reference"] = ligne.get("reference") or lignes[-1].get("reference")
+                prec = lignes[-1]
+                if _sans_dlc(prec) and ligne.get("prix_unitaire") is None and ligne.get("montant_ligne") is None:
+                    for k in _CHAMPS_DLC:
+                        prec[k] = ligne.get(k)
+                    continue
+                ligne["designation"] = prec["designation"]
+                ligne["reference"] = ligne.get("reference") or prec.get("reference")
             lignes.append(ligne)
+    # Article coupé par le changement de page et resté sans lot/DLC (sous-ligne
+    # du haut de la page suivante non lue) alors que le BL en imprime : à saisir.
+    if sum(not _sans_dlc(l) for l in lignes) * 2 >= len(lignes):
+        for l in fins_de_page:
+            if _sans_dlc(l):
+                l["alerte_dlc_ocr"] = "DLC non lue (article coupé par le changement de page) : à saisir"
     data["lignes"] = lignes
     return data
 
@@ -357,6 +488,99 @@ def _verifier_coherence_prix(prix_unitaire, unite_prix, poids_kg, quantite, mont
     if ecart_rel > 0.02:  # tolérance 2 % (arrondis BL)
         return True, "Prix × quantité ne correspond pas au montant — à vérifier"
     return False, None
+
+
+def _proche(montant, attendu) -> bool:
+    """montant ≈ attendu, à l'arrondi du centime près (ou 1 %)."""
+    return attendu > 0 and abs(montant - attendu) <= max(0.02, 0.01 * attendu)
+
+
+def _faute_de_lecture(lu: float, juste: float) -> bool:
+    """Vrai si `lu` ressemble à une mauvaise lecture de `juste` : mêmes chiffres
+    dans un autre ordre, ou au plus 2 chiffres différents (au gramme près)."""
+    a, b = f"{lu:.3f}", f"{juste:.3f}"
+    if len(a) != len(b):
+        return False
+    return sorted(a) == sorted(b) or sum(x != y for x, y in zip(a, b)) <= 2
+
+
+def _controler_prix_article(groupe: list[dict]) -> None:
+    """Contrôle — et CORRIGE quand c'est démontrable — prix × base = montant.
+
+    `groupe` = les lignes d'un même article (1re ligne = celle qui porte le
+    montant, suivantes = autres lots du même article, montant null). La base
+    est la somme des poids (prix au kg) ou des quantités (sinon).
+
+    Corrections, dans l'ordre (chacune signalée par une note « ℹ » à l'écran) :
+      1. unité inversée : le montant colle avec l'autre base (kg ↔ pièce) ;
+      2. poids mal lu (article à lot unique, prix au kg) : le poids de la
+         sous-ligne DLC colle avec le montant → on le prend ; sinon on recalcule
+         montant ÷ prix (arrondi au gramme).
+    Si rien ne recoupe : prix_suspect=True (à vérifier), on ne touche à rien.
+    Ajoute 'prix_suspect' et 'alerte_prix' sur chaque ligne du groupe.
+    """
+    for l in groupe:
+        l["prix_suspect"] = False
+        l["alerte_prix"] = None
+    tete = groupe[0]
+    pu, mt = tete.get("prix_unitaire"), tete.get("montant_ligne")
+    if pu is None or mt is None or pu <= 0 or mt <= 0:
+        return
+    unite = tete.get("unite_prix")
+    poids = sum(l.get("poids_kg") or 0 for l in groupe)
+    qte = sum(l.get("quantite") or 0 for l in groupe)
+
+    def base(u):
+        return poids if u == "kg" else qte
+
+    if unite in ("kg", "piece", "colis") and base(unite) and _proche(mt, pu * base(unite)):
+        return  # cohérent
+
+    # 1. Unité inversée (ex. barquette « 2,700 BQT » lue au kg alors que le prix est à la pièce)
+    autre = "piece" if unite == "kg" else "kg"
+    if base(autre) and _proche(mt, pu * base(autre)):
+        for l in groupe:
+            l["unite_prix"] = autre
+        tete["alerte_prix"] = ("Unité corrigée en kg (prix × poids = montant du BL)" if autre == "kg"
+                               else "Unité corrigée en pièce (prix × nb de pièces = montant du BL)")
+        return
+
+    # 2. Poids mal lu : un seul lot, prix au kg → le montant donne le poids.
+    if unite == "kg" and len(groupe) == 1:
+        lu = tete.get("poids_kg")
+        kd = tete.get("poids_dlc_kg")
+        nouveau = kd if kd and _proche(mt, pu * kd) else round(mt / pu, 3)
+        # Garde-fou : on ne corrige que ce qui ressemble à une FAUTE DE LECTURE du
+        # poids (chiffres inversés, 1-2 chiffres mal lus) ou ce que la sous-ligne
+        # DLC confirme. Un écart d'une autre nature (remise non déduite du
+        # montant, prix mal lu…) est seulement signalé.
+        confirme = kd is not None and _meme_poids(kd, nouveau)
+        if lu and not confirme and not _faute_de_lecture(lu, nouveau):
+            tete["prix_suspect"] = True
+            tete["alerte_prix"] = "Prix × poids ne correspond pas au montant — à vérifier"
+            return
+        tete["poids_kg"] = nouveau
+        tete["alerte_prix"] = (f"Poids corrigé d'après le montant du BL : {nouveau:g} kg "
+                               f"(lu : {lu:g} kg) — à vérifier" if lu is not None else
+                               f"Poids déduit du montant du BL : {nouveau:g} kg — à vérifier")
+        return
+
+    tete["prix_suspect"] = True
+    tete["alerte_prix"] = "Prix × quantité ne correspond pas au montant — à vérifier"
+
+
+def _grouper_articles(lignes: list[dict]) -> list[list[dict]]:
+    """Regroupe les lignes d'un même article (lots multiples) : une ligne qui porte
+    un montant ouvre un groupe, les lignes suivantes de même désignation sans
+    montant (autres lots) s'y rattachent."""
+    groupes: list[list[dict]] = []
+    for l in lignes:
+        if (groupes and l.get("montant_ligne") is None
+                and l.get("designation") == groupes[-1][0].get("designation")):
+            groupes[-1].append(l)
+        else:
+            groupes.append([l])
+    return groupes
 
 
 def _appel_page(client, anthropic, images: list[bytes], texte: str) -> tuple[dict, int, int]:
@@ -466,7 +690,13 @@ def extraire_bl(images_jpeg: list[bytes], fournisseur: str | None = None) -> dic
             resultats = list(pool.map(
                 lambda a: _appel_page(client, anthropic, [a[0]], a[1]), zip(images_jpeg, textes)
             ))
-    data = _fusionner_pages([r[0] for r in resultats])
+    pages = [r[0] for r in resultats]
+    for p in pages:
+        p["lignes"] = _retirer_doublons(p.get("lignes", []))
+    orphelines = [_realigner_dlc_page(p.get("lignes", [])) for p in pages]
+    for p in pages:  # le réalignement peut vider une ligne en trop : on la retire
+        p["lignes"] = _retirer_doublons(p["lignes"])
+    data = _fusionner_pages(pages, orphelines)
     tokens_in = sum(r[1] for r in resultats)
     tokens_out = sum(r[2] for r in resultats)
 
@@ -519,13 +749,15 @@ def extraire_bl(images_jpeg: list[bytes], fournisseur: str | None = None) -> dic
         # pour que l'étape de rapprochement (€/kg via _calc_prix_kg) reçoive une valeur propre.
         ligne["unite_prix"] = _normaliser_unite_prix(ligne.get("unite_prix"))
 
-        # Contrôle de cohérence du prix (générique, ne corrige rien).
-        prix_suspect, alerte_prix = _verifier_coherence_prix(
-            ligne.get("prix_unitaire"), ligne.get("unite_prix"),
-            ligne.get("poids_kg"), ligne.get("quantite"), ligne.get("montant_ligne"),
-        )
-        ligne["prix_suspect"] = prix_suspect
-        ligne["alerte_prix"] = alerte_prix
+        # DLC réalignée / perdue par _realigner_dlc_page : à revérifier à l'écran.
+        if ligne.get("alerte_dlc_ocr") and not alerte:
+            ligne["dlc_suspecte"] = True
+            ligne["alerte"] = ligne["alerte_dlc_ocr"]
+
+    # Contrôle prix × base = montant par ARTICLE (lots multiples cumulés), avec
+    # correction automatique quand elle est démontrable (unité, poids).
+    for groupe in _grouper_articles(data.get("lignes", [])):
+        _controler_prix_article(groupe)
 
     data["_meta"] = {
         "modele": MODEL,
