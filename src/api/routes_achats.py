@@ -4599,6 +4599,11 @@ def _calc_ecarts_ligne(poids_recu, prix_commande, poids_facture, prix_facture,
     base_attendue = _base_montant(unite_prix, pr, quantite_commandee) or 0.0
 
     montant_facture = _arrondi_commercial(base_facturee * prix_f)
+    # Pas de prix commande (article livré hors commande, réception sans commande,
+    # conversion d'unité impossible) : rien à comparer → attendu = facturé, écart
+    # nul. Avant, l'attendu valait 0 et l'écart HT = tout le montant de la ligne.
+    if prix_commande is None:
+        return montant_facture, round(pf - pr, 3), 0.0, 0.0
     montant_attendu = _arrondi_commercial(base_attendue * pc)
     ecart_poids = round(pf - pr, 3)
     ecart_prix = prix_f - pc
@@ -4651,13 +4656,17 @@ async def _recalculer_ecarts_ligne(db, ligne_id: int, *, derive_montant: bool = 
             prix_f = montant / base_facturee  # prix unitaire cohérent avec le montant saisi
 
     base_attendue = _base_montant(unite_prix, pr, qte_c) or 0.0
-    montant_attendu = _arrondi_commercial(base_attendue * pc)
+    if ligne["prix_commande_ht"] is None:
+        # Pas de prix commande : rien à comparer (cf. _calc_ecarts_ligne).
+        montant_attendu, ecart_prix = montant, 0.0
+    else:
+        montant_attendu, ecart_prix = _arrondi_commercial(base_attendue * pc), prix_f - pc
     await db.execute(
         """UPDATE facture_lignes
            SET montant_facture_ht = ?, prix_facture_ht = ?,
                ecart_poids_kg = ?, ecart_prix_ht = ?, ecart_montant_ht = ?
            WHERE id = ?""",
-        (montant, prix_f, round(pf - pr, 3), prix_f - pc,
+        (montant, prix_f, round(pf - pr, 3), ecart_prix,
          _arrondi_commercial(montant - montant_attendu), ligne_id),
     )
 
@@ -4689,6 +4698,9 @@ async def _recalculer_totaux_facture(db, facture_id: int):
         if (l["type_ligne"] or "marchandise") != "marchandise":
             continue
         total_marchandise += montant
+        if l["prix_commande_ht"] is None:
+            total_attendu += montant   # rien à comparer : attendu = facturé
+            continue
         base_attendue = _base_montant(
             l["unite_prix"] or "kg", l["poids_recu_kg"], l["quantite_commandee"]
         ) or 0.0
@@ -5092,6 +5104,37 @@ async def get_facture(facture_id: int):
         return result
 
 
+def _facteur_unite(article: dict, unite_cmd: str, unite_prix: str) -> Optional[float]:
+    """Nombre d'unités `unite_prix` contenues dans UNE unité `unite_cmd`, d'après
+    le colisage du catalogue (miroir de prixUnitaire() de commandes.js).
+
+    Ex. 1 colis = 2,25 kg → facteur(colis→kg) = 2,25 ; un prix de 20,93 €/colis
+    vaut donc 20,93 / 2,25 = 9,30 €/kg. None si la conversion est impossible."""
+    unite_cmd = (unite_cmd or "kg").strip().lower()
+    if unite_cmd == unite_prix:
+        return 1.0
+
+    def _pos(v):
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            return None
+        return v if v > 0 else None
+
+    par_colis = _pos(article.get("qte_par_colis"))
+    poids_piece = _pos(article.get("poids_unitaire_kg"))
+    poids_colis = _pos(article.get("poids_colis_kg")) or (
+        par_colis * poids_piece if par_colis and poids_piece else None)
+    # Poids (kg) d'une unité de chaque sorte
+    en_kg = {"kg": 1.0, "piece": poids_piece, "colis": poids_colis}
+    if unite_cmd == "colis" and unite_prix == "piece":
+        return par_colis
+    if unite_cmd == "piece" and unite_prix == "colis":
+        return 1 / par_colis if par_colis else None
+    a, b = en_kg.get(unite_cmd), en_kg.get(unite_prix)
+    return a / b if a and b else None
+
+
 async def _generer_facture_depuis_reception(
     db, reception_id: int, personnel_id: Optional[int] = None,
     prix_source: str = "bl", auto_litige_seuil_pct: Optional[float] = None,
@@ -5153,7 +5196,9 @@ async def _generer_facture_depuis_reception(
                   rl.poids_kg AS poids_recu_kg, rl.prix_unitaire_ht AS prix_bl_ht,
                   rl.nb_colis AS nb_colis, rl.unite_prix AS unite_prix_bl,
                   COALESCE(p.nom, cf.designation, rl.designation_libre) AS designation,
-                  cf.code_article AS code_article, cf.format_prix AS format_prix
+                  cf.code_article AS code_article, cf.format_prix AS format_prix,
+                  cf.qte_par_colis AS qte_par_colis, cf.poids_unitaire_kg AS poids_unitaire_kg,
+                  cf.poids_colis_kg AS poids_colis_kg
            FROM reception_lignes rl
            LEFT JOIN produits p ON p.id = rl.produit_id
            LEFT JOIN catalogue_fournisseur cf ON cf.id = rl.catalogue_fournisseur_id
@@ -5207,24 +5252,54 @@ async def _generer_facture_depuis_reception(
     facture_id = cur_ins.lastrowid
 
     a_un_litige = False
+    commandes_deja_vues: set = set()   # lignes de commande déjà rattachées (lots multiples)
     for rl in lignes_reception:
         cl = _trouver_commande(rl)
-        prix_commande = cl["prix_unitaire_ht"] if cl else None
-        quantite_commandee = cl["quantite_commandee"] if cl else None
         unite = (cl["unite"] if cl else None) or "kg"
         poids_facture = rl["poids_recu_kg"]
         # Unité du PRIX : celle constatée sur le BL à la réception (le prix pré-rempli
         # est celui du BL), sinon le format catalogue, sinon l'unité de commande.
         u = (rl.get("unite_prix_bl") or rl.get("format_prix") or unite or "kg").strip().lower()
         unite_prix = u if u in ("kg",) + UNITES_PRIX_QUANTITE else "kg"
+
+        # Le prix et la quantité de la COMMANDE sont dans l'unité de COMMANDE
+        # (ex. 20,93 €/colis pour un article à 9,30 €/kg commandé au colis) : on les
+        # ramène dans l'unité du PRIX de la ligne avant toute comparaison. Sans
+        # cette conversion, tout article commandé au colis/à la pièce mais facturé
+        # au kg partait en « litige » avec un énorme écart HT (audit 04/12/2026).
+        # Conversion impossible (poids/colisage absent du catalogue) → pas de prix
+        # commande : pas de faux écart ni de faux litige.
+        prix_commande = None
+        quantite_cmd_conv = None
+        if cl:
+            facteur = _facteur_unite(rl, unite, unite_prix)
+            if facteur:
+                prix_commande = (cl["prix_unitaire_ht"] or 0.0) / facteur
+                quantite_cmd_conv = (cl["quantite_commandee"] or 0.0) * facteur
+        premiere_ligne_cmd = not (cl and cl["id"] in commandes_deja_vues)
+        if cl:
+            commandes_deja_vues.add(cl["id"])
+
         # Quantité facturée (colis/pièce) : nb de colis pointé à la réception,
         # repli quantité commandée. NULL pour un prix au kg (le poids fait foi).
         quantite_facturee = None
+        # Prix au kg : l'attendu se calcule sur le poids reçu ; la quantité
+        # commandée (convertie) n'est gardée qu'à titre d'information.
+        quantite_commandee = quantite_cmd_conv if premiere_ligne_cmd else None
         if unite_prix in UNITES_PRIX_QUANTITE:
             # 0 est une vraie valeur : lot supplémentaire d'un article compté à la
             # pièce/au colis, dont la quantité est portée par la 1re ligne.
-            quantite_facturee = (rl["nb_colis"] if rl.get("nb_colis") is not None
-                                 else quantite_commandee)
+            if rl.get("nb_colis") is not None:
+                quantite_facturee = rl["nb_colis"]
+            elif premiere_ligne_cmd:
+                quantite_facturee = quantite_cmd_conv
+            else:
+                quantite_facturee = 0
+            # Quantité ATTENDUE = quantité REÇUE (comme le poids reçu pour le kg) :
+            # la facture se rapproche de ce qui a été livré ; un manquant à la
+            # livraison relève de la réception, pas d'un litige de facture. Elle
+            # n'est comptée qu'une fois par article livré en plusieurs lots.
+            quantite_commandee = quantite_facturee
         # Prix facturé pré-rempli : prix BL (réalité constatée) si dispo, sinon prix commande.
         if prix_source == "bl":
             prix_facture = rl.get("prix_bl_ht") if rl.get("prix_bl_ht") is not None else prix_commande

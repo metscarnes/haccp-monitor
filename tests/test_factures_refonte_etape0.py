@@ -121,8 +121,10 @@ async def test_nb_colis_reception_prioritaire_sur_commande(app_client, db):
     ligne = r.json()["lignes"][0]
     assert ligne["quantite_facturee"] == 4.0
     assert ligne["montant_facture_ht"] == pytest.approx(180.00, abs=0.005)
-    # Écart montant = facturé (4×45=180) − attendu commande (3×45=135) = +45
-    assert ligne["ecart_montant_ht"] == pytest.approx(45.00, abs=0.005)
+    # Attendu = ce qui a été REÇU (4 colis, comme le poids reçu pour le kg) :
+    # un colis de plus livré que commandé n'est pas un écart de facture
+    # (audit 04/12/2026 — avant : +45 € d'écart HT à tort).
+    assert ligne["ecart_montant_ht"] == pytest.approx(0.0, abs=0.005)
 
 
 @pytest.mark.asyncio
