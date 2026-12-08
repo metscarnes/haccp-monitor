@@ -20,8 +20,11 @@
 
 <script>
   (function(){
+    // Page réservée à l'admin (le serveur refuse déjà une session « équipe »).
+    // Une session admin ouverte reste valable en passant d'une page à l'autre :
+    // on ne déconnecte qu'au bout de 30 min SANS toucher l'écran sur cette page.
     var PAGE = '/admin.html';
-    var INACTIVITE_MS = 5 * 60 * 1000;
+    var INACTIVITE_MS = 30 * 60 * 1000;
 
     function deconnecter(){
       localStorage.removeItem('admin_token');
@@ -31,28 +34,21 @@
       window.location.replace('/login.html');
     }
 
-    var exp     = Number(localStorage.getItem('admin_token_expires')||0);
-    var lastAct = Number(localStorage.getItem('admin_last_activity')||0);
-    if(!localStorage.getItem('admin_token') || Date.now()>exp || (Date.now()-lastAct)>INACTIVITE_MS){
+    var exp = Number(localStorage.getItem('admin_token_expires')||0);
+    if(!localStorage.getItem('admin_token') || Date.now()>exp){
       deconnecter();
       return;
     }
 
-    function touch(){ localStorage.setItem('admin_last_activity', String(Date.now())); }
+    var derniere = Date.now();
+    function touch(){ derniere = Date.now(); }
     ['click','keydown','mousemove','touchstart','scroll'].forEach(function(ev){
       window.addEventListener(ev, touch, { passive:true });
     });
 
     setInterval(function(){
-      var la = Number(localStorage.getItem('admin_last_activity')||0);
-      if((Date.now()-la)>INACTIVITE_MS) deconnecter();
+      if((Date.now()-derniere)>INACTIVITE_MS) deconnecter();
     }, 30000);
-
-    window.addEventListener('pagehide', function(){
-      localStorage.removeItem('admin_token');
-      localStorage.removeItem('admin_token_expires');
-      localStorage.removeItem('admin_last_activity');
-    });
   })();
 </script>
 

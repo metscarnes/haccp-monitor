@@ -321,7 +321,10 @@
       };
       overlay.querySelector('.pp-fermer').addEventListener('click', fermer);
       overlay.querySelector('.pp-plus-tard').addEventListener('click', fermer);
-      overlay.addEventListener('click', e => { if (e.target === overlay) fermer(); });
+      // Pas de fermeture en touchant le fond : la fenêtre s'ouvre toute seule une
+      // fraction de seconde après le dernier « Mettre à jour / Garder » — le tap
+      // suivant (ou un double tap) tombait sur le fond et la fermait aussitôt,
+      // sans que les hausses aient été vues. Fermer = ✕ ou « Plus tard ».
 
       const afficherMsg = (texte, type) => {
         msg.textContent = texte; msg.className = `pp-msg ${type}`; msg.hidden = false;
