@@ -649,7 +649,19 @@ async def diagnostic_prix_vente(db, catalogue_fournisseur_id: int) -> dict:
                 msg = (f"hausse absorbée : une fois arrondi, le prix reste {_euros(prop['prix_actuel_ttc'])} "
                        f"(prix exact {_euros(prop['prix_exact_ttc'])})")
             else:
-                msg = f"baisse : {_euros(prop['prix_actuel_ttc'])} → {_euros(prop['prix_propose_ttc'])} (pour info)"
+                # Cas réel 08/12/2026 (pintade 7,23 → 7,51 €/kg, « baisse 19,90 → 18,90 ») :
+                # l'achat MONTE mais reste sous le coût du jour où le prix a été fixé →
+                # la marge est meilleure que prévu. Sans le dire, « baisse » sur une
+                # hausse d'achat est incompréhensible.
+                cref, cnew = prop.get("cout_reference"), prop.get("cout_nouveau")
+                if cref is not None and cnew is not None:
+                    msg = (f"aucune hausse à faire : {_euros(prop['prix_actuel_ttc'])} a été fixé quand "
+                           f"l'achat coûtait {_euros(cref)}, il coûte encore moins ({_euros(cnew)}) → "
+                           f"ta marge est meilleure que prévu. Pour info, à marge égale tu pourrais "
+                           f"descendre à {_euros(prop['prix_propose_ttc'])} (sinon garde ton prix)")
+                else:
+                    msg = (f"baisse possible : {_euros(prop['prix_actuel_ttc'])} → "
+                           f"{_euros(prop['prix_propose_ttc'])} (pour info, garder ton prix est possible)")
         else:
             # Cas réel 04/12/2026 (jambon serrano) : 49,90 € fixé quand l'achat était à
             # 10,00 €/kg ; baisses ignorées (prix gardé), puis retour à 10,00 → +6,7 %
