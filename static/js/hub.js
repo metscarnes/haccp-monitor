@@ -596,7 +596,7 @@ function creerElement(id) {
 TUILES.forEach(t => creerElement(t.id));
 
 // « CALENDRIER DLC » → « Calendrier DLC » (sigles gardés en capitales)
-const SIGLES = new Set(['DLC', 'PMS']);
+const SIGLES = new Set(['DLC', 'PMS', 'HACCP', 'TIAC', 'PCR01', 'MP', 'CA']);
 const titreCourt = (t) => t.split(' ')
   .map((m, i) => (SIGLES.has(m) ? m : i === 0 ? m.charAt(0) + m.slice(1).toLowerCase() : m.toLowerCase()))
   .join(' ');
@@ -663,7 +663,96 @@ function toutesLesPlaces() {
   return res;
 }
 
+// ── Sous-modules : tuiles À L'INTÉRIEUR des pages (E-learning › Hygiène › Quiz,
+// Classeur PMS › Plan HACCP › Fiche rouge…). Lues dans les pages elles-mêmes au
+// premier usage de la recherche : un sous-module ajouté plus tard est trouvé
+// sans rien changer ici.
+const PROFONDEUR_SOUS_MODULES = 3;
+let sousModules = [];            // { id, href, icone, titre, statut, racine, pages }
+let sousModulesLancee = false;
+
+function creerSousModule(sm) {
+  const a = document.createElement('a');
+  a.className = 'hub-tuile hub-tuile--sous';
+  a.id = 'tuile-' + sm.id;
+  a.dataset.id = sm.id;
+  a.href = sm.href;
+  a.hidden = true;
+  a.setAttribute('aria-label', sm.titre);
+  a.innerHTML = `
+    <div class="hub-tuile-icone" aria-hidden="true">${escHtml(sm.icone)}</div>
+    <div class="hub-tuile-titre">${escHtml(sm.titre)}</div>
+    <div class="hub-tuile-statut">${escHtml(sm.statut)}</div>
+    <div class="hub-tuile-chemin"></div>`;
+  elGrille.appendChild(a);
+  elements.set(sm.id, a);
+}
+
+async function indexerSousModules() {
+  if (sousModulesLancee) return;
+  sousModulesLancee = true;
+  const cle = (href) => { const u = new URL(href, location.origin); return u.pathname + u.search; };
+  // Une page déjà présente comme tuile du Hub n'est pas proposée deux fois
+  const connus = new Set(TUILES.map(t => cle(t.href)));
+  const lues = new Set();
+  const trouves = [];
+  let niveau = TUILES
+    .filter(t => t.href.endsWith('.html'))
+    .map(t => ({ href: t.href, racine: t.id, pages: [titreCourt(t.titre)] }));
+  for (let prof = 0; prof < PROFONDEUR_SOUS_MODULES && niveau.length; prof++) {
+    const aLire = niveau.filter(p => {
+      const chemin = new URL(p.href, location.origin).pathname;
+      if (lues.has(chemin)) return false;
+      lues.add(chemin);
+      return true;
+    });
+    const pages = await Promise.allSettled(aLire.map(async (p) => {
+      const res = await fetch(p.href, { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+      if (!res.ok) return null;
+      return { p, doc: new DOMParser().parseFromString(await res.text(), 'text/html') };
+    }));
+    niveau = [];
+    for (const r of pages) {
+      if (r.status !== 'fulfilled' || !r.value) continue;
+      const { p, doc } = r.value;
+      for (const a of doc.querySelectorAll('a.hub-tuile[href]')) {
+        const href = a.getAttribute('href');
+        const url = new URL(href, location.origin);
+        if (url.origin !== location.origin || connus.has(cle(href))) continue;
+        connus.add(cle(href));
+        const texte = (sel) => a.querySelector(sel)?.textContent.trim() ?? '';
+        const titre = titreCourt(texte('.hub-tuile-titre'));
+        if (!titre) continue;
+        trouves.push({ id: 'sous-' + trouves.length, href, icone: texte('.hub-tuile-icone') || '📄',
+          titre, statut: texte('.hub-tuile-statut'), racine: p.racine, pages: p.pages });
+        if (url.pathname.endsWith('.html')) {
+          niveau.push({ href, racine: p.racine, pages: [...p.pages, titre] });
+        }
+      }
+    }
+  }
+  sousModules = trouves;
+  sousModules.forEach(creerSousModule);
+  if (rechercheActive()) rendre();
+}
+
 const motsDe = (t) => sansAccents(t).split(/[^a-z0-9]+/).filter(Boolean);
+
+/** Tout ce que la recherche connaît : tuiles, dossiers, puis sous-modules. */
+function indexRecherche() {
+  const places = toutesLesPlaces();
+  const cheminDe = new Map(places.map(({ id, chemin }) => [id, chemin]));
+  const res = places.map(({ id, chemin }) => {
+    const t = estDossier(id) ? null : parIdTuile.get(id);
+    return { id, chemin, titre: titreDe(id), texte: t ? `${t.statut} ${t.cles ?? ''}` : '' };
+  });
+  for (const sm of sousModules) {
+    // Chemin = où est rangée la tuile de départ + les pages traversées
+    const base = cheminDe.get(sm.racine) ?? [];
+    res.push({ id: sm.id, chemin: [...base, ...sm.pages], titre: sm.titre, texte: sm.statut, sous: true });
+  }
+  return res;
+}
 
 /** Distance d'édition (fautes de frappe : « comande », « nettoyge »…). */
 function distance(a, b) {
@@ -699,11 +788,10 @@ function chercher(texte) {
   const mots = motsDe(texte);
   if (!mots.length) return { exacts: [], proches: [] };
   const notes = [];
-  for (const { id, chemin } of toutesLesPlaces()) {
-    const t = estDossier(id) ? null : parIdTuile.get(id);
+  for (const { id, chemin, titre, texte, sous } of indexRecherche()) {
     const sources = [
-      [motsDe(titreDe(id)), 2],
-      [motsDe(t ? `${t.statut} ${t.cles ?? ''}` : ''), 1],
+      [motsDe(titre), 2],
+      [motsDe(texte), 1],
       [motsDe((chemin ?? []).join(' ')), 0.5],
     ];
     let note = 0;
@@ -717,7 +805,9 @@ function chercher(texte) {
       note += mieux;
     }
     if (!trouves) continue;
-    if (chemin === null) note -= 0.1;   // à égalité, ce qui est rangé passe devant
+    // À égalité : les modules du Hub avant les tuiles retirées, puis les sous-modules
+    if (chemin === null) note -= 0.1;
+    if (sous) note -= 0.2;
     notes.push({ id, chemin, note, trouves });
   }
   const tri = (a, b) => b.trouves - a.trouves || b.note - a.note;
@@ -735,7 +825,8 @@ function majRecherche(texte) {
   rendre();
 }
 
-elRechercheChamp.addEventListener('input', () => majRecherche(elRechercheChamp.value));
+elRechercheChamp.addEventListener('focus', indexerSousModules);
+elRechercheChamp.addEventListener('input', () => { indexerSousModules(); majRecherche(elRechercheChamp.value); });
 elRechercheEffacer.addEventListener('click', () => { majRecherche(''); elRechercheChamp.focus(); });
 elRechercheChamp.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { majRecherche(''); elRechercheChamp.blur(); }
