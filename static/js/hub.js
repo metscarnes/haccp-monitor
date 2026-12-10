@@ -416,7 +416,7 @@ const TUILES = [
   { id: 'reception',           href: '/reception.html',            icone: '📦', titre: 'RÉCEPTION',           statut: 'Chargement…' },
   { id: 'ouverture',           href: '/ouverture.html',            icone: '✂️', titre: 'OUVERTURE',           statut: 'Traçabilité ouvertures' },
   { id: 'dlc',                 href: '/dlc.html',                  icone: '📅', titre: 'CALENDRIER DLC',      statut: '4 sources unifiées' },
-  { id: 'inventaire',          href: '/inventaire.html',           icone: '📋', titre: 'STOCK',               statut: 'FIFO toutes sources' },
+  { id: 'inventaire',          href: '/inventaire.html',           icone: '📋', titre: 'STOCK',               statut: 'FIFO toutes sources', cles: 'inventaire' },
   { id: 'historique',          href: '/historique.html',           icone: '🗂️', titre: 'HISTORIQUE',          statut: 'Tous les enregistrements' },
   { id: 'prix-etiquettes',     href: '/prix-etiquettes.html',      icone: '🏷️', titre: 'ÉTIQUETTES PRIX',     statut: 'Impression Brother QL' },
   // Tâches HACCP
@@ -424,7 +424,7 @@ const TUILES = [
   { id: 'etalonnage',          href: '/etalonnage.html',           icone: '🌡️', titre: 'ÉTALONNAGE',          statut: 'Chargement…' },
   { id: 'temperatures',        href: '/',                          icone: '🌡️', titre: 'TEMPÉRATURES',        statut: 'Chargement…' },
   { id: 'nuisibles',           href: '/nuisibles.html',            icone: '🐛', titre: 'NUISIBLES',           statut: 'IPM — Plan de lutte' },
-  { id: 'elearning',           href: '/elearning.html',            icone: '🎓', titre: 'E-LEARNING',          statut: 'Formation HACCP' },
+  { id: 'elearning',           href: '/elearning.html',            icone: '🎓', titre: 'E-LEARNING',          statut: 'Formation HACCP', cles: 'quiz attestation hygiene' },
   { id: 'classeur-pms',        href: '/classeur-pms.html',         icone: '📂', titre: 'CLASSEUR PMS',        statut: 'Procédures & traçabilité' },
   // Production
   { id: 'fabrication',         href: '/etiquettes.html',           icone: '🔪', titre: 'FABRICATION',         statut: 'Étiquettes & traçabilité' },
@@ -434,9 +434,9 @@ const TUILES = [
   // Achats
   { id: 'fournisseurs',        href: '/fournisseurs.html',         icone: '🏢', titre: 'FOURNISSEURS',        statut: 'Fiches fournisseurs' },
   { id: 'catalogue-achats',    href: '/catalogue-achats.html',     icone: '📋', titre: 'CATALOGUE ACHATS',    statut: 'Articles & prix fournisseurs' },
-  { id: 'commandes',           href: '/commandes.html',            icone: '📝', titre: 'COMMANDES',           statut: 'Commandes fournisseurs' },
-  { id: 'factures',            href: '/factures-achats.html',      icone: '🧾', titre: 'FACTURES',            statut: 'Rapprocher les écarts' },
-  { id: 'comparatif',          href: '/comparatif-achats.html',    icone: '⚖️', titre: 'COMPARATEUR',         statut: 'Prix au kg par fournisseur' },
+  { id: 'commandes',           href: '/commandes.html',            icone: '📝', titre: 'COMMANDES',           statut: 'Commandes fournisseurs', cles: 'panier passer commande' },
+  { id: 'factures',            href: '/factures-achats.html',      icone: '🧾', titre: 'FACTURES',            statut: 'Rapprocher les écarts', cles: 'litige avoir facturation' },
+  { id: 'comparatif',          href: '/comparatif-achats.html',    icone: '⚖️', titre: 'COMPARATEUR',         statut: 'Prix au kg par fournisseur', cles: 'comparatif comparer' },
   // Pilotage
   // Chiffres réservés au mot de passe administrateur (verrou-admin.js) : rien sur la tuile.
   { id: 'pilotage-ca',         href: '/pilotage-ca.html',          icone: '💶', titre: "CHIFFRE D'AFFAIRES",  statut: '🔒 Saisie & comparatif' },
@@ -447,11 +447,11 @@ const TUILES = [
   { id: 'produits-attente',    href: '/produits-attente.html',     icone: '⏳', titre: 'PRODUITS EN ATTENTE', statut: 'Lot / DLC à compléter' },
   { id: 'receptions-historique', href: '/receptions-historique.html', icone: '📑', titre: 'HISTORIQUE RÉCEPTIONS', statut: 'Réceptions passées' },
   { id: 'historique-nettoyage', href: '/historique-nettoyage.html', icone: '🧽', titre: 'HISTORIQUE NETTOYAGE', statut: 'Nettoyages passés' },
-  { id: 'incidents',           href: '/incidents.html',            icone: '⚠️', titre: 'FICHES INCIDENTS',    statut: 'Fiches PCR01' },
+  { id: 'incidents',           href: '/incidents.html',            icone: '⚠️', titre: 'FICHES INCIDENTS',    statut: 'Fiches PCR01', cles: 'non conformite probleme' },
   { id: 'catalogue',           href: '/catalogue.html',            icone: '📚', titre: 'CATALOGUE PRODUITS',  statut: 'Produits & matières premières' },
-  { id: 'recettes',            href: '/admin-recettes.html',       icone: '📖', titre: 'RECETTES',            statut: 'Gestion des recettes' },
-  { id: 'tutoriel',            href: '/tutoriel-slideshow.html',   icone: '📽️', titre: 'TUTORIEL',            statut: 'Tutoriel HACCP' },
-  { id: 'admin',               href: '/admin.html',                icone: '⚙️', titre: 'ADMINISTRATION',      statut: 'Configuration' },
+  { id: 'recettes',            href: '/admin-recettes.html',       icone: '📖', titre: 'RECETTES',            statut: 'Gestion des recettes', cles: 'ingredients composition' },
+  { id: 'tutoriel',            href: '/tutoriel-slideshow.html',   icone: '📽️', titre: 'TUTORIEL',            statut: 'Tutoriel HACCP', cles: 'tuto aide mode emploi guide formation diaporama haccp monitor application' },
+  { id: 'admin',               href: '/admin.html',                icone: '⚙️', titre: 'ADMINISTRATION',      statut: 'Configuration', cles: 'parametres reglages utilisateurs imprimante' },
 ];
 
 // Reprend les anciennes pages Tâches HACCP, Production, Achats (et Pilotage dedans).
@@ -643,7 +643,8 @@ let recherche = '';
 // « Étiquettes » = « etiquettes » = « ETIQUETTES »
 const sansAccents = (t) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 
-/** Tout ce qui est placé (accueil puis dossiers), avec le chemin des dossiers parents. */
+/** Tout ce qui existe : d'abord ce qui est rangé (accueil puis dossiers, avec le
+ *  chemin des dossiers parents), puis les tuiles retirées de l'accueil (chemin null). */
 function toutesLesPlaces() {
   const res = [];
   const vus = new Set();
@@ -658,22 +659,71 @@ function toutesLesPlaces() {
     }
   };
   parcourir(etat.accueil, []);
+  for (const t of TUILES) if (!vus.has(t.id)) res.push({ id: t.id, chemin: null });
   return res;
 }
 
-/** Résultats triés : titre qui commence par la recherche, puis titre qui la contient, puis le reste. */
-function chercher(texte) {
-  const mots = sansAccents(texte).split(/\s+/).filter(Boolean);
-  const res = [];
-  for (const { id, chemin } of toutesLesPlaces()) {
-    const titre = sansAccents(titreDe(id));
-    const statut = estDossier(id) ? '' : sansAccents(parIdTuile.get(id).statut);
-    const tout = `${titre} ${statut}`;
-    if (!mots.every(m => tout.includes(m))) continue;
-    const rang = titre.startsWith(mots[0]) ? 0 : mots.every(m => titre.includes(m)) ? 1 : 2;
-    res.push({ id, chemin, rang });
+const motsDe = (t) => sansAccents(t).split(/[^a-z0-9]+/).filter(Boolean);
+
+/** Distance d'édition (fautes de frappe : « comande », « nettoyge »…). */
+function distance(a, b) {
+  let prec = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cour = [i];
+    for (let j = 1; j <= b.length; j++) {
+      cour[j] = Math.min(prec[j] + 1, cour[j - 1] + 1, prec[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prec = cour;
   }
-  return res.sort((a, b) => a.rang - b.rang);
+  return prec[b.length];
+}
+
+/** Ressemblance d'un mot tapé avec un mot de la tuile : 1 = début du mot, 0 = rien. */
+function ressemblance(q, w) {
+  if (w.startsWith(q)) return 1;
+  if (q.length >= 3 && w.includes(q)) return 0.8;
+  if (q.length < 4) return 0;
+  const tolere = q.length >= 7 ? 2 : 1;
+  // Compare au début du mot de même longueur : « tutorel » ≈ « tutoriel »
+  const d = Math.min(distance(q, w.slice(0, q.length)), distance(q, w));
+  return d <= tolere ? 0.6 : 0;
+}
+
+/**
+ * Note chaque tuile / dossier. Les mots du titre comptent double, ceux du
+ * sous-titre et des mots-clés normalement, ceux du dossier parent à moitié
+ * (taper « pilotage » montre le dossier ET ce qu'il contient).
+ * Exacts = tous les mots tapés trouvés ; sinon on propose les plus proches.
+ */
+function chercher(texte) {
+  const mots = motsDe(texte);
+  if (!mots.length) return { exacts: [], proches: [] };
+  const notes = [];
+  for (const { id, chemin } of toutesLesPlaces()) {
+    const t = estDossier(id) ? null : parIdTuile.get(id);
+    const sources = [
+      [motsDe(titreDe(id)), 2],
+      [motsDe(t ? `${t.statut} ${t.cles ?? ''}` : ''), 1],
+      [motsDe((chemin ?? []).join(' ')), 0.5],
+    ];
+    let note = 0;
+    let trouves = 0;
+    for (const q of mots) {
+      let mieux = 0;
+      for (const [liste, poids] of sources) {
+        for (const w of liste) mieux = Math.max(mieux, ressemblance(q, w) * poids);
+      }
+      if (mieux > 0) trouves++;
+      note += mieux;
+    }
+    if (!trouves) continue;
+    if (chemin === null) note -= 0.1;   // à égalité, ce qui est rangé passe devant
+    notes.push({ id, chemin, note, trouves });
+  }
+  const tri = (a, b) => b.trouves - a.trouves || b.note - a.note;
+  const exacts = notes.filter(n => n.trouves === mots.length).sort(tri);
+  const proches = exacts.length ? [] : notes.sort(tri).slice(0, 6);
+  return { exacts, proches };
 }
 
 const rechercheActive = () => !enEdition && recherche.trim() !== '';
@@ -705,24 +755,31 @@ function rendre() {
     else el.hidden = true;
   }
   majDossiers();
-  const resultats = rechercheActive() ? chercher(recherche) : null;
+  const trouve = rechercheActive() ? chercher(recherche) : null;
+  const resultats = trouve ? (trouve.exacts.length ? trouve.exacts : trouve.proches) : null;
   document.body.classList.toggle('hub-recherche-active', !!resultats);
   for (const { id, chemin } of resultats ?? listeDe(vue).map(id => ({ id, chemin: [] }))) {
     const el = elements.get(id);
     el.hidden = false;
-    el.querySelector('.hub-tuile-chemin').textContent =
-      resultats ? (chemin.length ? '📁 ' + chemin.join(' › ') : '🏠 Accueil') : '';
+    el.querySelector('.hub-tuile-chemin').textContent = !resultats ? ''
+      : chemin === null ? "➕ Pas rangée sur l'accueil"
+      : chemin.length ? '📁 ' + chemin.join(' › ') : '🏠 Accueil';
     elGrille.appendChild(el);
   }
-  elRechercheVide.hidden = !resultats || resultats.length > 0;
-  if (resultats && !resultats.length) {
-    elRechercheVide.textContent = `Aucun module ne correspond à « ${recherche.trim()} ».`;
+  const cherche = recherche.trim();
+  elRechercheVide.hidden = !trouve || trouve.exacts.length > 0;
+  if (trouve && !trouve.exacts.length) {
+    elRechercheVide.textContent = trouve.proches.length
+      ? `Rien d'exact pour « ${cherche} » — les modules qui s'en rapprochent :`
+      : `Aucun module ne correspond à « ${cherche} ».`;
   }
   if (resultats) {
     elRetour.hidden = true;
     elAccueil.hidden = true;
     const n = resultats.length;
-    elTitre.textContent = `🔍 ${n} résultat${n > 1 ? 's' : ''}`;
+    elTitre.textContent = trouve.exacts.length
+      ? `🔍 ${n} résultat${n > 1 ? 's' : ''}`
+      : `🔍 ${n ? 'Suggestions' : 'Aucun résultat'}`;
     return;
   }
   elRetour.hidden = !vue;
