@@ -583,6 +583,8 @@ function creerElement(id) {
     outils = boutonOutil('ranger', '📁', 'Ranger dans un dossier')
            + boutonOutil('retirer', '✕', 'Retirer de l\'accueil');
   }
+  // Rangement de la tuile, affiché seulement dans les résultats de recherche
+  a.insertAdjacentHTML('beforeend', `<div class="hub-tuile-chemin"></div>`);
   a.insertAdjacentHTML('beforeend', `<div class="hub-tuile-outils">${outils}</div>`);
   elGrille.appendChild(a);
   elements.set(id, a);
@@ -632,6 +634,70 @@ function majDossiers() {
   }
 }
 
+// ── Recherche : tuiles et dossiers placés, où qu'ils soient rangés ──
+const elRechercheChamp   = document.getElementById('hub-recherche-champ');
+const elRechercheEffacer = document.getElementById('hub-recherche-effacer');
+const elRechercheVide    = document.getElementById('hub-recherche-vide');
+let recherche = '';
+
+// « Étiquettes » = « etiquettes » = « ETIQUETTES »
+const sansAccents = (t) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+
+/** Tout ce qui est placé (accueil puis dossiers), avec le chemin des dossiers parents. */
+function toutesLesPlaces() {
+  const res = [];
+  const vus = new Set();
+  const parcourir = (ids, chemin) => {
+    for (const id of ids) {
+      if (vus.has(id)) continue;
+      vus.add(id);
+      res.push({ id, chemin });
+      if (estDossier(id) && etat.dossiers[id]) {
+        parcourir(etat.dossiers[id].tuiles, [...chemin, etat.dossiers[id].titre]);
+      }
+    }
+  };
+  parcourir(etat.accueil, []);
+  return res;
+}
+
+/** Résultats triés : titre qui commence par la recherche, puis titre qui la contient, puis le reste. */
+function chercher(texte) {
+  const mots = sansAccents(texte).split(/\s+/).filter(Boolean);
+  const res = [];
+  for (const { id, chemin } of toutesLesPlaces()) {
+    const titre = sansAccents(titreDe(id));
+    const statut = estDossier(id) ? '' : sansAccents(parIdTuile.get(id).statut);
+    const tout = `${titre} ${statut}`;
+    if (!mots.every(m => tout.includes(m))) continue;
+    const rang = titre.startsWith(mots[0]) ? 0 : mots.every(m => titre.includes(m)) ? 1 : 2;
+    res.push({ id, chemin, rang });
+  }
+  return res.sort((a, b) => a.rang - b.rang);
+}
+
+const rechercheActive = () => !enEdition && recherche.trim() !== '';
+
+function majRecherche(texte) {
+  recherche = texte;
+  if (elRechercheChamp.value !== texte) elRechercheChamp.value = texte;
+  elRechercheEffacer.hidden = texte === '';
+  rendre();
+}
+
+elRechercheChamp.addEventListener('input', () => majRecherche(elRechercheChamp.value));
+elRechercheEffacer.addEventListener('click', () => { majRecherche(''); elRechercheChamp.focus(); });
+elRechercheChamp.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { majRecherche(''); elRechercheChamp.blur(); }
+  if (e.key === 'Enter') {
+    // Un seul résultat : Entrée l'ouvre directement
+    const visibles = [...elGrille.children].filter(el => !el.hidden);
+    if (visibles.length === 1) { e.preventDefault(); visibles[0].click(); }
+  }
+});
+// Retour sur le Hub avec « ← » du navigateur : on repart d'une recherche vide
+window.addEventListener('pageshow', (e) => { if (e.persisted && recherche) majRecherche(''); });
+
 function rendre() {
   if (vue && !etat.dossiers[vue]) vue = null;
   for (const [id, el] of elements) {
@@ -639,10 +705,25 @@ function rendre() {
     else el.hidden = true;
   }
   majDossiers();
-  for (const id of listeDe(vue)) {
+  const resultats = rechercheActive() ? chercher(recherche) : null;
+  document.body.classList.toggle('hub-recherche-active', !!resultats);
+  for (const { id, chemin } of resultats ?? listeDe(vue).map(id => ({ id, chemin: [] }))) {
     const el = elements.get(id);
     el.hidden = false;
+    el.querySelector('.hub-tuile-chemin').textContent =
+      resultats ? (chemin.length ? '📁 ' + chemin.join(' › ') : '🏠 Accueil') : '';
     elGrille.appendChild(el);
+  }
+  elRechercheVide.hidden = !resultats || resultats.length > 0;
+  if (resultats && !resultats.length) {
+    elRechercheVide.textContent = `Aucun module ne correspond à « ${recherche.trim()} ».`;
+  }
+  if (resultats) {
+    elRetour.hidden = true;
+    elAccueil.hidden = true;
+    const n = resultats.length;
+    elTitre.textContent = `🔍 ${n} résultat${n > 1 ? 's' : ''}`;
+    return;
   }
   elRetour.hidden = !vue;
   // 🏠 en plus du « ← » dès qu'on est dans un sous-dossier (sinon « ← Accueil » suffit)
@@ -663,7 +744,10 @@ function vueDepuisAdresse() {
   return etat.dossiers[h] ? h : null;
 }
 
-window.addEventListener('hashchange', () => { vue = vueDepuisAdresse(); rendre(); });
+window.addEventListener('hashchange', () => {
+  vue = vueDepuisAdresse();
+  if (recherche) majRecherche(''); else rendre();
+});
 
 // Dossier quitté en ouvrant une page : ses liens « ← Production », « ← Achats »…
 // (anciennes pages, devenues des redirections) y ramènent, même si la tuile a été
@@ -671,7 +755,12 @@ window.addEventListener('hashchange', () => { vue = vueDepuisAdresse(); rendre()
 document.addEventListener('click', (e) => {
   const lien = e.target.closest('a[href]');
   if (!lien || enEdition || lien.getAttribute('href').startsWith('#')) return;
-  try { sessionStorage.setItem('hub_dossier_quitte', vue ? '#' + vue : ''); } catch { /* stockage indisponible */ }
+  let dossier = vue;
+  if (rechercheActive()) {
+    const id = lien.closest('.hub-tuile')?.dataset.id;
+    dossier = id ? parentDe(id) ?? null : vue;
+  }
+  try { sessionStorage.setItem('hub_dossier_quitte', dossier ? '#' + dossier : ''); } catch { /* stockage indisponible */ }
 });
 
 async function chargerDisposition() {
@@ -752,6 +841,10 @@ elMdpForm.addEventListener('submit', async (e) => {
 
 function entrerEdition() {
   enEdition = true;
+  recherche = '';
+  elRechercheChamp.value = '';
+  elRechercheEffacer.hidden = true;
+  rendre();
   document.body.classList.add('hub-edition');
   elBarre.hidden = false;
   statutEdition('');

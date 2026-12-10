@@ -706,3 +706,66 @@
   .hub-retour-texte { display: none; }
   .hub-titre { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
 }
+
+/* ============================================================
+   Recherche de modules (sous l'en-tête)
+   ============================================================ */
+.hub-recherche {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.75rem 1rem 0;
+  padding: 0 0.5rem 0 0.9rem;
+  background: var(--color-card);
+  border: 2px solid var(--color-secondary);
+  border-radius: 12px;
+  box-shadow: var(--shadow-card);
+}
+.hub-recherche:focus-within { border-color: var(--color-text); }
+.hub-recherche-loupe { font-size: 1.1rem; opacity: 0.7; }
+.hub-recherche-champ {
+  flex: 1;
+  min-width: 0;
+  min-height: 48px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 1.1rem;
+  color: var(--color-text);
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+/* La croix native du champ « search » fait doublon avec la nôtre */
+.hub-recherche-champ::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
+.hub-recherche-effacer {
+  min-width: 44px;
+  min-height: 44px;
+  border: 0;
+  border-radius: 10px;
+  background: rgba(0,0,0,.06);
+  color: var(--color-text);
+  font-size: 1.1rem;
+  cursor: pointer;
+}
+.hub-recherche-effacer[hidden] { display: none; }
+.hub-edition .hub-recherche { display: none; }
+
+.hub-recherche-vide {
+  flex-shrink: 0;
+  margin: 1.5rem 1rem 0;
+  text-align: center;
+  font-size: 1.1rem;
+  opacity: 0.75;
+}
+.hub-recherche-vide[hidden] { display: none; }
+
+/* Où la tuile est rangée : seulement dans les résultats de recherche */
+.hub-tuile-chemin { display: none; }
+.hub-recherche-active .hub-tuile-chemin:not(:empty) {
+  display: block;
+  margin-top: 0.35rem;
+  font-size: var(--text-xs);
+  opacity: 0.7;
+}

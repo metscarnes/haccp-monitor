@@ -56,6 +56,20 @@
   </div>
 
   <!-- ========================================================
+       RECHERCHE — trouve une tuile ou un dossier, où qu'il soit rangé
+  ========================================================= -->
+  <div class="hub-recherche" role="search">
+    <span class="hub-recherche-loupe" aria-hidden="true">🔍</span>
+    <input type="search" id="hub-recherche-champ" class="hub-recherche-champ"
+           placeholder="Rechercher un module (ex. : commandes, cuisson…)"
+           aria-label="Rechercher un module" autocomplete="off" autocorrect="off"
+           spellcheck="false" enterkeyhint="go">
+    <button type="button" id="hub-recherche-effacer" class="hub-recherche-effacer"
+            aria-label="Effacer la recherche" hidden>✕</button>
+  </div>
+  <p id="hub-recherche-vide" class="hub-recherche-vide" hidden></p>
+
+  <!-- ========================================================
        BANDEAU — Connexion perdue (orange, discret)
   ========================================================= -->
   <div id="hub-bandeau-connexion" class="hub-bandeau-connexion" hidden>
