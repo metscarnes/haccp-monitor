@@ -211,14 +211,19 @@
           <div class="muted" id="panier-matin"></div>
         </div>
         <div class="section-box soir" id="box-soir">
-          <div class="section-titre">Ticket du soir <small>total de la journée</small></div>
-          <!-- On tape le ticket du soir tel quel (cumul journée) : l'après-midi = total − matin -->
+          <div class="section-titre" id="titre-soir">Ticket du soir <small>total de la journée</small></div>
+          <!-- Mode « total » : on tape le ticket du soir tel quel (cumul journée), après-midi = total − matin.
+               Mode « aprem » : on tape directement l'après-midi. Dans les deux cas on enregistre l'après-midi. -->
+          <div class="seg" role="group" aria-label="Ce que je tape" id="seg-mode-soir">
+            <button type="button" data-val="total" class="on">Ticket du soir (total)</button>
+            <button type="button" data-val="aprem">Après-midi seul</button>
+          </div>
           <div class="champ">
-            <label for="montant-soir">Total TTC journée (€)</label>
+            <label for="montant-soir" id="lbl-montant-soir">Total TTC journée (€)</label>
             <input type="number" id="montant-soir" class="inp big" inputmode="decimal" step="0.01" min="0" placeholder="0,00">
           </div>
           <div class="champ">
-            <label for="tickets-soir">Total tickets journée</label>
+            <label for="tickets-soir" id="lbl-tickets-soir">Total tickets journée</label>
             <input type="number" id="tickets-soir" class="inp" inputmode="numeric" step="1" min="0" placeholder="—">
           </div>
           <div class="aprem-calc" id="aprem-calc"></div>
@@ -494,14 +499,51 @@
     // Le bloc du soir porte le TICKET DU SOIR = cumul de la journée.
     // Après-midi = total journée − matin (c'est l'après-midi qui est enregistré).
     // Total vide → après-midi 0 / tickets non saisis (saisie du midi, dimanche).
+    // Mode de saisie du bloc du soir, mémorisé sur la tablette
+    let modeSoir = localStorage.getItem('ca-mode-soir') === 'aprem' ? 'aprem' : 'total';
+
+    function majLibellesSoir() {
+      const total = modeSoir === 'total';
+      $('titre-soir').innerHTML = total ? 'Ticket du soir <small>total de la journée</small>'
+                                        : 'Après-midi <small>16 h – 19 h 30</small>';
+      $('lbl-montant-soir').textContent = total ? 'Total TTC journée (€)' : 'Montant TTC après-midi (€)';
+      $('lbl-tickets-soir').textContent = total ? 'Total tickets journée' : 'Tickets après-midi';
+      document.querySelectorAll('#seg-mode-soir button').forEach(b => b.classList.toggle('on', b.dataset.val === modeSoir));
+    }
+
+    // Change de mode en convertissant ce qui est déjà tapé (rien n'est perdu)
+    function changerModeSoir(mode) {
+      if (mode === modeSoir) return;
+      const mm = num($('montant-matin').value);
+      const tmRaw = $('tickets-matin').value, tm = tmRaw === '' ? 0 : parseInt(tmRaw, 10) || 0;
+      const vM = $('montant-soir').value, vT = $('tickets-soir').value;
+      if (mode === 'aprem') {
+        const ap = calculAprem();
+        if (!ap.erreur) {
+          $('montant-soir').value = vM === '' ? '' : ap.montant;
+          $('tickets-soir').value = vT === '' || ap.tickets == null ? '' : ap.tickets;
+        }
+      } else {
+        $('montant-soir').value = vM === '' ? '' : Math.round((mm + num(vM)) * 100) / 100;
+        $('tickets-soir').value = vT === '' ? '' : tm + (parseInt(vT, 10) || 0);
+      }
+      modeSoir = mode;
+      localStorage.setItem('ca-mode-soir', mode);
+      majLibellesSoir();
+      majTotal();
+    }
+
     function calculAprem() {
+      if ($('montant-soir').disabled) return { montant: 0, tickets: null, saisi: false, erreur: null };
+      if (modeSoir === 'aprem') {   // saisie directe de l'après-midi : rien à calculer
+        return { montant: num($('montant-soir').value), tickets: intOrNull($('tickets-soir').value), saisi: false, erreur: null };
+      }
       const mm = num($('montant-matin').value);
       const tmRaw = $('tickets-matin').value, tsRaw = $('tickets-soir').value;
       const tm = tmRaw === '' ? null : parseInt(tmRaw, 10);
       const totalM = $('montant-soir').value === '' ? null : num($('montant-soir').value);
       const totalT = tsRaw === '' ? null : parseInt(tsRaw, 10);
       const res = { montant: 0, tickets: null, saisi: totalM != null || totalT != null, erreur: null };
-      if ($('montant-soir').disabled) return { montant: 0, tickets: null, saisi: false, erreur: null };
       if (totalM != null) {
         const d = Math.round((totalM - mm) * 100) / 100;
         if (d < 0) res.erreur = `Le total de la journée (${fmtEur(totalM)}) est plus petit que le matin (${fmtEur(mm)}) : vérifier le ticket.`;
@@ -574,10 +616,15 @@
           if (!j.ferme) {
             $('montant-matin').value = j.montant_ttc_matin || '';
             $('tickets-matin').value = j.nb_tickets_matin ?? '';
-            // On réaffiche le ticket du soir tel qu'imprimé : matin + après-midi
-            const mmJ = j.montant_ttc_matin || 0, msJ = j.montant_ttc_soir || 0;
-            $('montant-soir').value  = msJ > 0 ? Math.round((mmJ + msJ) * 100) / 100 : '';
-            $('tickets-soir').value  = j.nb_tickets_soir != null ? (j.nb_tickets_matin || 0) + j.nb_tickets_soir : '';
+            if (modeSoir === 'total') {
+              // On réaffiche le ticket du soir tel qu'imprimé : matin + après-midi
+              const mmJ = j.montant_ttc_matin || 0, msJ = j.montant_ttc_soir || 0;
+              $('montant-soir').value  = msJ > 0 ? Math.round((mmJ + msJ) * 100) / 100 : '';
+              $('tickets-soir').value  = j.nb_tickets_soir != null ? (j.nb_tickets_matin || 0) + j.nb_tickets_soir : '';
+            } else {
+              $('montant-soir').value  = j.montant_ttc_soir || '';
+              $('tickets-soir').value  = j.nb_tickets_soir ?? '';
+            }
           }
           $('commentaire').value = j.commentaire ?? '';
           $('personnel').value   = j.personnel_id ?? '';
@@ -1304,6 +1351,9 @@
     }));
     $('btn-ferme').addEventListener('click', () => { appliquerFerme(!fermeSel); modifie = true; });
     $('btn-save').addEventListener('click', enregistrer);
+    majLibellesSoir();
+    document.querySelectorAll('#seg-mode-soir button').forEach(b =>
+      b.addEventListener('click', () => changerModeSoir(b.dataset.val)));
     window.addEventListener('beforeunload', ev => { if (modifie) { ev.preventDefault(); ev.returnValue = ''; } });
 
     $('jour-prec').addEventListener('click', () => setDate(decalerIso(jourAffiche, -1)));
