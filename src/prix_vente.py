@@ -592,6 +592,38 @@ def _euros(x) -> str:
     return f"{float(x):.2f}".replace(".", ",") + " €"
 
 
+def _date_fr(iso) -> str:
+    try:
+        a, m, j = str(iso)[:10].split("-")
+        return f"{j}/{m}/{a}"
+    except ValueError:
+        return str(iso)
+
+
+def _pct_fr(v) -> str:
+    return f"{'+' if v > 0 else ''}{v:.1f} %".replace(".", ",")
+
+
+def _phrase_reference(ligne: dict, prop: dict) -> str:
+    """« 65,90 € a été fixé le 24/11/2026 pour un achat à 32,50 € ; il coûte aujourd'hui
+    34,50 € (+6,2 %) malgré la baisse de la dernière livraison (−5,5 %) → marge 48,0 %
+    → 44,8 % si tu gardes ton prix »."""
+    ctx = ligne.get("contexte") or {}
+    quand = f"le {_date_fr(ctx['date_reference'])}" if ctx.get("date_reference") else "la dernière fois"
+    txt = (f"{_euros(prop['prix_reference_ttc'])} a été fixé {quand} pour un achat à "
+           f"{_euros(prop['cout_reference'])}, il coûte aujourd'hui {_euros(prop['cout_nouveau'])}")
+    if prop.get("variation_cout_pct") is not None:
+        txt += f" ({_pct_fr(prop['variation_cout_pct'])})"
+    der = ctx.get("derniere_livraison")
+    if der and prop.get("variation_cout_pct") is not None and (der["pct"] > 0) != (prop["variation_cout_pct"] > 0):
+        txt += (f", malgré la {'baisse' if der['pct'] < 0 else 'hausse'} de la dernière livraison "
+                f"({_pct_fr(der['pct'])})")
+    if prop.get("taux_reference") is not None and prop.get("taux_sans_changer") is not None:
+        txt += (f" ; marge {prop['taux_reference'] * 100:.1f} % → {prop['taux_sans_changer'] * 100:.1f} % "
+                f"si tu gardes ton prix").replace(".", ",")
+    return txt
+
+
 async def diagnostic_prix_vente(db, catalogue_fournisseur_id: int) -> dict:
     """Pourquoi un changement de prix d'ACHAT a (ou n'a pas) donné une proposition de
     prix de VENTE — pour l'afficher au lieu de rester muet (04/12/2026 : « Jambon
@@ -645,6 +677,7 @@ async def diagnostic_prix_vente(db, catalogue_fournisseur_id: int) -> dict:
             statut = cat
             if cat == "a_decider":
                 msg = f"proposition : {_euros(prop['prix_actuel_ttc'])} → {_euros(prop['prix_propose_ttc'])}"
+                msg += " — " + _phrase_reference(attente[r["cv_id"]], prop)
             elif cat == "absorbee":
                 msg = (f"hausse absorbée : une fois arrondi, le prix reste {_euros(prop['prix_actuel_ttc'])} "
                        f"(prix exact {_euros(prop['prix_exact_ttc'])})")
@@ -675,6 +708,41 @@ async def diagnostic_prix_vente(db, catalogue_fournisseur_id: int) -> dict:
                    f"(même marge qu'à ce moment-là)")
         produits.append({"catalogue_vente_id": r["cv_id"], "nom": nom, "statut": statut, "message": msg})
     return {"produits": produits, "resume": None}
+
+
+async def _contexte_proposition(db, l: dict) -> dict:
+    """De quoi EXPLIQUER une proposition (13/12/2026, filet de bœuf : achat −5,5 % à la
+    livraison, mais proposition de HAUSSE 65,90 → 69,90 € incompréhensible) :
+
+    - date_reference : quand le prix de vente actuel a été fixé (la marge de référence
+      est celle de ce jour-là, pas celle de la livraison précédente) ;
+    - derniere_livraison : variation de l'achat (€/kg) à la dernière livraison, qui peut
+      aller dans l'autre sens que la variation depuis le prix fixé.
+    """
+    ctx = {"date_reference": None, "derniere_livraison": None}
+    rows = await db.execute_fetchall(
+        """SELECT created_at, prix_nouveau_ttc FROM historique_prix_vente
+           WHERE catalogue_vente_id = ? ORDER BY id DESC LIMIT 1""",
+        (l["catalogue_vente_id"],),
+    )
+    if rows and _meme_prix(rows[0]["prix_nouveau_ttc"], l["prix_vente_reference_ttc"]):
+        ctx["date_reference"] = (rows[0]["created_at"] or "")[:10] or None
+    if l.get("catalogue_fournisseur_id"):
+        sql = """SELECT date_constat, prix_kg, prix_kg_precedent FROM historique_prix_achat
+                 WHERE catalogue_fournisseur_id = ?"""
+        params = [l["catalogue_fournisseur_id"]]
+        if l.get("reception_id"):
+            sql += " AND reception_id = ?"
+            params.append(l["reception_id"])
+        rows = await db.execute_fetchall(sql + " ORDER BY id DESC LIMIT 1", params)
+        if rows and rows[0]["prix_kg"] is not None and rows[0]["prix_kg_precedent"]:
+            avant, apres = float(rows[0]["prix_kg_precedent"]), float(rows[0]["prix_kg"])
+            if abs(apres - avant) >= 0.005:
+                ctx["derniere_livraison"] = {
+                    "date": rows[0]["date_constat"], "avant_kg": _r(avant, 4),
+                    "apres_kg": _r(apres, 4), "pct": _r((apres - avant) / avant * 100, 2),
+                }
+    return ctx
 
 
 async def lister_propositions(db, *, reception_id=None, statut: Optional[str] = "en_attente") -> dict:
@@ -752,6 +820,10 @@ async def lister_propositions(db, *, reception_id=None, statut: Optional[str] = 
         else:
             l["categorie"] = "absorbee"
             compteurs["absorbees"] += 1
+
+    for l in lignes:
+        if l["proposition"] is not None:
+            l["contexte"] = await _contexte_proposition(db, l)
 
     def cle_tri(l):
         prop = l["proposition"]

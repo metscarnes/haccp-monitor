@@ -648,3 +648,36 @@ async def test_diagnostic_retour_au_cout_du_prix_fixe(app_client, db):
     p = {x["nom"]: x for x in res["prix_vente_diagnostic"]["produits"]}["Steak haché"]
     assert p["statut"] == "inchange"
     assert "18,90 €" in p["message"] and "9,80 €" in p["message"]
+
+
+async def test_explication_hausse_malgre_baisse_de_livraison(app_client, db):
+    """Cas réel 13/12/2026, filet de bœuf : 65,90 € fixé à 32,50 €/kg ; 36,50 (gardé) puis
+    livraison à 34,50 (−5,5 %) → proposition de HAUSSE 69,90 €. L'écran doit dire que le
+    calcul part du jour où le prix a été fixé, et que la livraison a baissé malgré tout."""
+    s = await _scenario(app_client)
+    r = await app_client.put(f"/api/vente/catalogue/{s['steak']}", json={"prix_vente_ttc": 19.90})
+    assert r.status_code == 200, r.text                      # prix fixé à 9,80 €/kg
+    await _appliquer(app_client, s["a"], 11.00)
+    data = await _propositions(app_client)
+    await _decider(app_client, [{"proposition_id": p["id"], "action": "garder"}
+                                for p in data["propositions"]])
+    rid = await _reception(db, s["fid"])
+    await db.execute(
+        """INSERT INTO historique_prix_achat (catalogue_fournisseur_id, reception_id, prix_ht,
+               format_prix, prix_kg, prix_kg_precedent) VALUES (?, ?, 10.40, 'kg', 10.40, 11.00)""",
+        (s["a"], rid))
+    await db.commit()
+    res = await _appliquer(app_client, s["a"], 10.40, reception_id=rid)
+
+    steak = next(p for p in (await _propositions(app_client))["propositions"]
+                 if p["catalogue_vente_id"] == s["steak"])
+    assert steak["categorie"] == "a_decider"
+    ctx = steak["contexte"]
+    assert ctx["date_reference"] is not None
+    assert ctx["derniere_livraison"]["pct"] == pytest.approx(-5.45, abs=0.01)
+
+    msg = {p["nom"]: p["message"] for p in res["prix_vente_diagnostic"]["produits"]}["Steak haché"]
+    assert "19,90 € a été fixé le" in msg and "pour un achat à 9,80 €" in msg
+    assert "il coûte aujourd'hui 10,40 € (+6,1 %)" in msg
+    assert "malgré la baisse de la dernière livraison (-5,5 %)" in msg
+    assert "si tu gardes ton prix" in msg

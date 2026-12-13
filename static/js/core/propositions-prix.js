@@ -102,6 +102,8 @@
       .pp-btn:disabled { opacity: .5; cursor: default; }
       .pp-imprimer { display: inline-flex; align-items: center; margin: 8px 0 0; text-decoration: none; }
       .pp-achat b { color: #b42318; }
+      .pp-ligne .pp-detail { margin-top: 2px; line-height: 1.35; }
+      .pp-contraire { background: #fff6d6; border-radius: 6px; padding: 3px 6px; color: #7a4b00; }
       .pp-garder { border: 1.5px solid #c9a87a; background: #fff; color: #6B3A1F; border-radius: 10px;
         padding: 4px 10px; font-size: .8rem; font-weight: 700; cursor: pointer; min-height: 40px; }
       .pp-origine { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 12px;
@@ -130,6 +132,33 @@
   }
 
   // ── Rendu ─────────────────────────────────────────────────────
+  const dateFr = iso => (iso ? String(iso).slice(0, 10).split('-').reverse().join('/') : '');
+
+  // Pourquoi cette proposition (13/12/2026, filet de bœuf : « achat −5,5 % » à la
+  // livraison mais proposition de HAUSSE) : le calcul part du coût du jour où le prix
+  // ACTUEL a été fixé, pas de la livraison précédente — on le dit en toutes lettres.
+  function explicationHtml(p, prop, unite) {
+    const ctx = p.contexte || {};
+    const quand = ctx.date_reference ? `le ${dateFr(ctx.date_reference)}` : 'la dernière fois';
+    const v = prop.variation_cout_pct;
+    const sens = v > 0 ? 'pp-hausse' : 'pp-baisse';
+    const der = ctx.derniere_livraison;
+    let derHtml = '';
+    if (der) {
+      const contraire = v != null && (der.pct > 0) !== (v > 0);
+      derHtml = `<div class="pp-detail ${contraire ? 'pp-contraire' : ''}">🚚 Dernière livraison${der.date ? ` (${dateFr(der.date)})` : ''} :
+        ${euro(der.avant_kg)} → ${euro(der.apres_kg)} /kg (${pctSigne(der.pct)})
+        ${contraire ? `<br>⚠️ L'achat a ${der.pct < 0 ? 'baissé' : 'augmenté'} à cette livraison, mais il reste
+          ${v > 0 ? 'plus cher' : 'moins cher'} qu'au moment où tu as fixé ton prix.` : ''}</div>`;
+    }
+    return `
+      <div class="pp-detail">📌 Ton prix <b>${euro(prop.prix_reference_ttc)}</b> a été fixé ${quand},
+        quand l'achat coûtait <b>${euro(prop.cout_reference)}</b> HT/${unite} (marge ${pct(prop.taux_reference)}).</div>
+      <div class="pp-detail">📊 L'achat coûte aujourd'hui <b>${euro(prop.cout_nouveau)}</b> HT/${unite}
+        <b class="${sens}">${pctSigne(v)}</b> depuis ${quand === 'la dernière fois' ? 'ce moment-là' : quand}.</div>
+      ${derHtml}`;
+  }
+
   function ligneHtml(p) {
     const prop = p.proposition;
     const unite = p.unite_vente === 'piece' ? 'pièce' : 'kg';
@@ -143,9 +172,7 @@
         <input type="checkbox" class="pp-cb" ${prop.pre_coche ? 'checked' : ''} aria-label="Appliquer">
         <div>
           <div class="pp-nom">${esc(p.nom)}</div>
-          <div class="pp-detail">vente actuelle ${euro(prop.prix_actuel_ttc)} / ${unite}</div>
-          <div class="pp-detail pp-achat">achat ${euro(p.cout_reference)} → <b>${euro(prop.cout_nouveau ?? p.cout_nouveau)}</b>
-            HT / ${unite} (${pctSigne(prop.variation_cout_pct)})</div>
+          ${explicationHtml(p, prop, unite)}
         </div>
         <div class="pp-prix">
           → <input type="number" class="pp-input" step="0.01" min="0.01" value="${prop.prix_propose_ttc.toFixed(2)}"> €
@@ -154,8 +181,8 @@
                   title="Ne pas changer le prix de vente">Garder ${euro(prop.prix_actuel_ttc)}</button>
         </div>
         <div class="pp-marge">
-          Marge <b>${pct(prop.taux_reference)}</b> → <b class="pp-taux">${pct(prop.taux_propose)}</b>
-          · sans rien changer : ${pct(prop.taux_sans_changer)}
+          👉 Si tu gardes ${euro(prop.prix_actuel_ttc)} : marge <b>${pct(prop.taux_sans_changer)}</b>
+          · au nouveau prix : marge <b class="pp-taux">${pct(prop.taux_propose)}</b>
         </div>
         ${alerte ? `<div class="pp-alerte">${alerte}</div>` : ''}
       </div>`;
@@ -178,7 +205,7 @@
             <input type="checkbox" class="pp-cb-groupe" aria-label="Tout cocher">
             <span>${esc(p0.article_designation || 'Achat de référence')}
               <small>${esc(p0.fournisseur_nom || '')} · ${lignes.length} produit${lignes.length > 1 ? 's' : ''}</small></span>
-            <span class="pp-groupe-var ${sens}">coût ${pctSigne(v)}</span>
+            <span class="pp-groupe-var ${sens}">achat ${pctSigne(v)} depuis ton prix</span>
           </div>
           ${origineHtml(p0)}
           ${lignes.map(ligneHtml).join('')}
