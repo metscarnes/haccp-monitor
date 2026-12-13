@@ -70,6 +70,10 @@
     .section-titre { font-weight: 700; font-size: 16px; }
     .section-titre small { font-weight: 400; color: #6E5844; font-size: 14px; }
     .soir-ferme { font-size: 14px; font-weight: 600; color: #6E5844; }
+    .aprem-calc { font-size: 15px; color: #312E81; }
+    .aprem-calc:empty { display: none; }
+    .aprem-calc.err { color: #B91C1C; font-weight: 600; }
+    .aprem-calc .note { display: block; font-size: 13px; color: #6E5844; font-weight: 400; }
     .champ { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
     .champ label { font-size: 14px; font-weight: 600; }
     .inp { border: 1px solid #D9C6A6; border-radius: 8px; padding: 10px 12px; font: inherit; font-size: 16px;
@@ -207,15 +211,17 @@
           <div class="muted" id="panier-matin"></div>
         </div>
         <div class="section-box soir" id="box-soir">
-          <div class="section-titre">Après-midi <small>16 h – 19 h 30</small></div>
+          <div class="section-titre">Ticket du soir <small>total de la journée</small></div>
+          <!-- On tape le ticket du soir tel quel (cumul journée) : l'après-midi = total − matin -->
           <div class="champ">
-            <label for="montant-soir">Montant TTC (€)</label>
+            <label for="montant-soir">Total TTC journée (€)</label>
             <input type="number" id="montant-soir" class="inp big" inputmode="decimal" step="0.01" min="0" placeholder="0,00">
           </div>
           <div class="champ">
-            <label for="tickets-soir">Tickets</label>
+            <label for="tickets-soir">Total tickets journée</label>
             <input type="number" id="tickets-soir" class="inp" inputmode="numeric" step="1" min="0" placeholder="—">
           </div>
+          <div class="aprem-calc" id="aprem-calc"></div>
           <div class="muted" id="panier-soir"></div>
           <div class="soir-ferme" id="soir-ferme" style="display:none">Fermé l'après-midi le dimanche</div>
         </div>
@@ -485,13 +491,49 @@
       $('tickets-soir').disabled = ferme;
     }
 
+    // Le bloc du soir porte le TICKET DU SOIR = cumul de la journée.
+    // Après-midi = total journée − matin (c'est l'après-midi qui est enregistré).
+    // Total vide → après-midi 0 / tickets non saisis (saisie du midi, dimanche).
+    function calculAprem() {
+      const mm = num($('montant-matin').value);
+      const tmRaw = $('tickets-matin').value, tsRaw = $('tickets-soir').value;
+      const tm = tmRaw === '' ? null : parseInt(tmRaw, 10);
+      const totalM = $('montant-soir').value === '' ? null : num($('montant-soir').value);
+      const totalT = tsRaw === '' ? null : parseInt(tsRaw, 10);
+      const res = { montant: 0, tickets: null, saisi: totalM != null || totalT != null, erreur: null };
+      if ($('montant-soir').disabled) return { montant: 0, tickets: null, saisi: false, erreur: null };
+      if (totalM != null) {
+        const d = Math.round((totalM - mm) * 100) / 100;
+        if (d < 0) res.erreur = `Le total de la journée (${fmtEur(totalM)}) est plus petit que le matin (${fmtEur(mm)}) : vérifier le ticket.`;
+        else res.montant = d;
+      }
+      if (totalT != null && !isNaN(totalT)) {
+        const d = totalT - (tm > 0 ? tm : 0);
+        if (d < 0) res.erreur = res.erreur || `Le total des tickets (${totalT}) est plus petit que celui du matin (${tm}) : vérifier le ticket.`;
+        else res.tickets = d;
+      }
+      return res;
+    }
+
     function majTotal() {
       const mm = num($('montant-matin').value), tm = parseInt($('tickets-matin').value, 10);
-      const ms = num($('montant-soir').value),  ts = parseInt($('tickets-soir').value, 10);
+      const ap = calculAprem();
+      const ms = ap.montant, ts = ap.tickets;
       $('panier-matin').textContent = (mm > 0 && tm > 0) ? `Panier : ${fmtEur(mm / tm)}` : '';
-      $('panier-soir').textContent  = (ms > 0 && ts > 0) ? `Panier : ${fmtEur(ms / ts)}` : '';
-      const total = mm + ms;
-      const tickets = (tm > 0 ? tm : 0) + (ts > 0 ? ts : 0);
+      $('panier-soir').textContent  = (!ap.erreur && ms > 0 && ts > 0) ? `Panier après-midi : ${fmtEur(ms / ts)}` : '';
+      const calc = $('aprem-calc');
+      calc.classList.toggle('err', !!ap.erreur);
+      if (ap.erreur) {
+        calc.textContent = ap.erreur;
+      } else if (ap.saisi) {
+        calc.innerHTML = `→ Après-midi : <strong>${fmtEur(ms)}</strong>`
+          + (ts != null ? ` · <strong>${ts}</strong> tickets` : '')
+          + (mm === 0 && ms > 0 ? '<span class="note">Matin vide : tout le total sera compté sur l\'après-midi.</span>' : '');
+      } else {
+        calc.textContent = '';
+      }
+      const total = ap.erreur ? mm : mm + ms;
+      const tickets = (tm > 0 ? tm : 0) + (!ap.erreur && ts > 0 ? ts : 0);
       $('total-jour').innerHTML = fermeSel
         ? 'Total du jour <strong>Fermé</strong>'
         : `Total du jour <strong>${total > 0 ? fmtEur(total) : '—'}</strong>`
@@ -532,8 +574,10 @@
           if (!j.ferme) {
             $('montant-matin').value = j.montant_ttc_matin || '';
             $('tickets-matin').value = j.nb_tickets_matin ?? '';
-            $('montant-soir').value  = j.montant_ttc_soir || '';
-            $('tickets-soir').value  = j.nb_tickets_soir ?? '';
+            // On réaffiche le ticket du soir tel qu'imprimé : matin + après-midi
+            const mmJ = j.montant_ttc_matin || 0, msJ = j.montant_ttc_soir || 0;
+            $('montant-soir').value  = msJ > 0 ? Math.round((mmJ + msJ) * 100) / 100 : '';
+            $('tickets-soir').value  = j.nb_tickets_soir != null ? (j.nb_tickets_matin || 0) + j.nb_tickets_soir : '';
           }
           $('commentaire').value = j.commentaire ?? '';
           $('personnel').value   = j.personnel_id ?? '';
@@ -612,7 +656,14 @@
         $(illisible).focus();
         return;
       }
-      const mm = num($('montant-matin').value), ms = num($('montant-soir').value);
+      const ap = calculAprem();
+      if (!fermeSel && ap.erreur) {
+        fb.className = 'feedback err';
+        fb.textContent = ap.erreur;
+        $('montant-soir').focus();
+        return;
+      }
+      const mm = num($('montant-matin').value), ms = ap.montant;
       if (!fermeSel && mm === 0 && ms === 0) {
         fb.className = 'feedback err';
         fb.textContent = 'Saisir au moins un montant, ou toucher « Boutique fermée ce jour ».';
@@ -625,7 +676,7 @@
         montant_ttc_matin: fermeSel ? 0 : mm,
         nb_tickets_matin: fermeSel ? null : intOrNull($('tickets-matin').value),
         montant_ttc_soir: fermeSel ? 0 : ms,
-        nb_tickets_soir: fermeSel ? null : intOrNull($('tickets-soir').value),
+        nb_tickets_soir: fermeSel ? null : ap.tickets,
         meteo: fermeSel ? null : meteoSel,
         commentaire: $('commentaire').value.trim() || null,
         personnel_id: persRaw === '' ? null : parseInt(persRaw, 10),

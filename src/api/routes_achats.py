@@ -5400,7 +5400,7 @@ async def _historiser_prix_reception(db, reception_id: int, source: str = "bl") 
     """
     cur = await db.execute(
         """SELECT rl.id AS reception_ligne_id, rl.prix_unitaire_ht AS prix_bl,
-                  rl.unite_prix AS unite_bl,
+                  rl.unite_prix AS unite_bl, rl.poids_kg AS poids_bl, rl.nb_colis AS nb_bl,
                   rl.catalogue_fournisseur_id AS cat_id,
                   cf.format_prix, cf.prix_achat_ht AS prix_ref, cf.poids_colis_kg, cf.famille,
                   cf.poids_unitaire_kg, cf.qte_par_colis,
@@ -5425,7 +5425,14 @@ async def _historiser_prix_reception(db, reception_id: int, source: str = "bl") 
         # différer du format catalogue (barquette à la pièce sur un article au kg) :
         # sans ça, 14,95 €/barquette passait pour une hausse à 14,95 €/kg.
         unite_bl = (l.get("unite_bl") or l["format_prix"] or "kg")
-        prix_kg     = _prix_kg_article({**l, "format_prix": unite_bl, "prix_achat_ht": l["prix_bl"]})
+        # « Pièce » du BL qui est en fait une barquette de N pièces (poids livré à
+        # l'appui) : €/kg = prix ÷ poids de la barquette, pas ÷ poids d'une pièce.
+        unite_bl, qte_bl = _unite_bl_reelle(unite_bl, l.get("poids_bl"), l.get("nb_bl"), l)
+        art_bl = {**l, "format_prix": unite_bl, "prix_achat_ht": l["prix_bl"]}
+        if qte_bl:
+            art_bl["qte_par_colis"] = qte_bl
+            art_bl["poids_colis_kg"] = _calc_poids_colis_kg(qte_bl, l["poids_unitaire_kg"])
+        prix_kg     = _prix_kg_article(art_bl)
         prix_kg_ref = _prix_kg_article({**l, "prix_achat_ht": l["prix_ref"]})
         l["format_prix"] = unite_bl   # format du prix HISTORISÉ = celui du BL
         date_constat = l.get("date_reception") or date.today().isoformat()
@@ -5594,6 +5601,35 @@ def _prix_dans_format(prix_kg, article) -> Optional[float]:
     return round(prix_kg * float(poids), 4) if poids else None
 
 
+def _unite_bl_reelle(unite_bl, poids_kg, nb, article):
+    """Unité RÉELLE d'un prix lu « à la pièce » sur le BL.
+
+    Sur le BL, « pièce » = l'unité de vente du fournisseur, souvent une BARQUETTE
+    (Cordon bleu BQT 6x150G : 14,95 € la barquette de 0,9 kg), alors que le
+    catalogue range dans poids_unitaire_kg le poids d'UN cordon bleu (0,15 kg).
+    Diviser 14,95 € par 0,15 kg donnait 99,67 €/kg : fausse hausse de 500 %.
+
+    Le poids livré le dit : poids ÷ nombre = poids d'une unité du BL. S'il vaut
+    nettement plus qu'une pièce du catalogue (≥ 1,5 ×), l'unité du BL est un colis
+    de N pièces (N = colisage du catalogue s'il colle, sinon le rapport arrondi).
+
+    Returns: (unite, qte_par_colis) — qte_par_colis n'est renseigné que pour 'colis'.
+    """
+    if unite_bl != "piece" or not poids_kg or not nb:
+        return unite_bl, None
+    pu = article.get("poids_unitaire_kg")
+    if not pu or float(pu) <= 0:
+        return unite_bl, None
+    poids_moyen = float(poids_kg) / float(nb)
+    rapport = poids_moyen / float(pu)
+    if rapport < 1.5:
+        return unite_bl, None
+    qte = article.get("qte_par_colis")
+    if not (qte and float(qte) > 1 and abs(float(qte) * float(pu) - poids_moyen) <= 0.2 * poids_moyen):
+        qte = round(rapport)
+    return "colis", float(qte)
+
+
 def _montant_colle(montant, attendu) -> bool:
     return bool(attendu) and attendu > 0 and abs(montant - attendu) <= max(0.02, 0.01 * attendu)
 
@@ -5635,7 +5671,8 @@ async def ecarts_unite_reception(reception_id: int):
     propositions = []
     for a in articles.values():
         fmt = a["format_prix"] or "kg"
-        u = a["unite_bl"]
+        # Barquette lue « pièce » : c'est un colis de N pièces → proposer le colis.
+        u, qte_colis = _unite_bl_reelle(a["unite_bl"], a["poids"], a["nb"], a)
         if not u or u == fmt or "kg" not in (u, fmt) or a["unite_bl_ignoree"] == u:
             continue
         base = {"kg": a["poids"], "piece": a["nb"], "colis": a["nb"]}
@@ -5649,6 +5686,9 @@ async def ecarts_unite_reception(reception_id: int):
                       f"{base[u]:.3f} kg × {prix:.2f} € = {a['montant_bl']:.2f} € sur le BL")
         else:
             preuve = "Unité choisie à la réception (pas de montant du BL pour vérifier)"
+        if qte_colis:
+            preuve += (f" — 1 unité du BL = {a['poids'] / a['nb']:.2f} kg"
+                       f" = {qte_colis:g} pièces de {a['poids_unitaire_kg']:g} kg")
         # Poids moyen d'une pièce constaté sur cette livraison : suggestion quand le
         # catalogue ne le connaît pas (indispensable pour le €/kg d'un prix pièce).
         poids_piece_constate = round(a["poids"] / a["nb"], 3) if a["poids"] and a["nb"] else None
@@ -5665,7 +5705,7 @@ async def ecarts_unite_reception(reception_id: int):
             "montant_bl": a["montant_bl"],
             "preuve": preuve,
             "poids_unitaire_kg": a["poids_unitaire_kg"],
-            "qte_par_colis": a["qte_par_colis"],
+            "qte_par_colis": qte_colis or a["qte_par_colis"],
             "poids_piece_constate": poids_piece_constate,
         })
     propositions.sort(key=lambda p: (p["designation"] or ""))

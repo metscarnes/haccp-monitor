@@ -9,14 +9,14 @@ import pytest
 
 
 async def _reception(client, db, *, format_prix="kg", prix_cat=30.10, poids_unitaire_kg=None,
-                     prix_bl=14.95, unite_bl="piece", nb=3, poids=2.7, montant_bl=44.85):
+                     qte_par_colis=None, prix_bl=14.95, unite_bl="piece", nb=3, poids=2.7, montant_bl=44.85):
     await db.execute("INSERT OR IGNORE INTO personnel (id, boutique_id, prenom, actif) VALUES (1, 1, 'T', 1)")
     await db.commit()
     f = (await client.post("/api/achats/fournisseurs", json={"nom": "Saveurs d'Antoine"})).json()["id"]
     cat = (await client.post("/api/achats/catalogue", json={
         "fournisseur_id": f, "code_article": "009300", "designation": "Cordon bleu comte",
         "prix_achat_ht": prix_cat, "format_prix": format_prix, "famille": "Traiteur",
-        "poids_unitaire_kg": poids_unitaire_kg})).json()["id"]
+        "poids_unitaire_kg": poids_unitaire_kg, "qte_par_colis": qte_par_colis})).json()["id"]
     cur = await db.execute(
         "INSERT INTO receptions (personnel_id, heure_reception, fournisseur_principal_id, statut) "
         "VALUES (1, '08:00', ?, 'en_cours')", (f,))
@@ -89,3 +89,53 @@ async def test_hausse_reelle_lue_a_la_piece_convertie_au_kg(app_client, db):
     assert len(ecarts) == 1
     assert ecarts[0]["prix_constate"] == pytest.approx(11.1111, abs=1e-3)
     assert ecarts[0]["prix_kg_constate"] == pytest.approx(11.1111, abs=1e-3)
+
+
+@pytest.mark.anyio
+async def test_barquette_lue_piece_pas_de_fausse_hausse(app_client, db):
+    # BL Saveurs 11/12/2026 : Cordon bleu BQT 6x150G, 2 × 14,95 € = 29,90 €, 1,8 kg.
+    # Catalogue juste : 16,61 €/kg, pièce = UN cordon bleu de 0,15 kg, 6 par barquette.
+    # Avant : 14,95 ÷ 0,15 = 99,67 €/kg → fausse hausse de 500 %.
+    rec, cat = await _reception(app_client, db, prix_cat=16.61, poids_unitaire_kg=0.15,
+                                qte_par_colis=6, prix_bl=14.95, nb=2, poids=1.8, montant_bl=29.90)
+    ecarts = (await app_client.get(f"/api/achats/catalogue/ecarts-prix/{rec}")).json()["ecarts"]
+    assert ecarts == []
+    h = (await db.execute_fetchall(
+        "SELECT format_prix, prix_kg FROM historique_prix_achat WHERE reception_id = ?", (rec,)))[0]
+    assert h[0] == "colis" and h[1] == pytest.approx(16.61, abs=0.01)
+    # L'unité proposée est la barquette (colis de 6), jamais « la pièce de 0,15 kg ».
+    props = (await app_client.get(f"/api/achats/catalogue/ecarts-unite/{rec}")).json()["propositions"]
+    assert len(props) == 1
+    assert (props[0]["unite_bl"], props[0]["qte_par_colis"]) == ("colis", 6)
+
+
+@pytest.mark.anyio
+async def test_barquette_colisage_deduit_du_poids(app_client, db):
+    # Quiche BQT 8x180G sans colisage au catalogue : 2,88 kg / 2 = 1,44 kg = 8 × 0,18.
+    rec, _ = await _reception(app_client, db, prix_cat=10.35, poids_unitaire_kg=0.18,
+                              prix_bl=14.90, nb=2, poids=2.88, montant_bl=29.80)
+    assert (await app_client.get(f"/api/achats/catalogue/ecarts-prix/{rec}")).json()["ecarts"] == []
+    props = (await app_client.get(f"/api/achats/catalogue/ecarts-unite/{rec}")).json()["propositions"]
+    assert (props[0]["unite_bl"], props[0]["qte_par_colis"]) == ("colis", 8)
+    assert "8 pièces de 0.18 kg" in props[0]["preuve"]
+
+
+@pytest.mark.anyio
+async def test_catalogue_passe_a_la_piece_par_erreur_se_corrige(app_client, db):
+    # Quiche passée « 14,90 €/pièce de 0,18 kg » (= 82,8 €/kg) par erreur : la
+    # livraison suivante propose de revenir à 1,86 €/pièce (14,90 ÷ 8).
+    rec, _ = await _reception(app_client, db, format_prix="piece", prix_cat=14.90,
+                              poids_unitaire_kg=0.18, prix_bl=14.90, nb=2, poids=2.88,
+                              montant_bl=29.80)
+    ecarts = (await app_client.get(f"/api/achats/catalogue/ecarts-prix/{rec}")).json()["ecarts"]
+    assert len(ecarts) == 1
+    assert ecarts[0]["prix_constate"] == pytest.approx(14.90 / 8, abs=0.01)
+
+
+@pytest.mark.anyio
+async def test_vraie_piece_inchangee(app_client, db):
+    # Pièce du BL = pièce du catalogue (0,9 kg) : comportement inchangé.
+    rec, _ = await _reception(app_client, db, prix_cat=16.61, poids_unitaire_kg=0.9,
+                              prix_bl=14.95, nb=3, poids=2.7, montant_bl=44.85)
+    props = (await app_client.get(f"/api/achats/catalogue/ecarts-unite/{rec}")).json()["propositions"]
+    assert props[0]["unite_bl"] == "piece"
