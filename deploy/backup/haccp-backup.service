@@ -1,0 +1,12 @@
+[Unit]
+Description=Sauvegarde HACCP Monitor (copie serveur + Google Drive)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=debian
+ExecStart=/bin/bash /home/debian/haccp-monitor/deploy/backup/haccp-backup.sh
+TimeoutStartSec=3600
+Nice=10
+IOSchedulingClass=idle

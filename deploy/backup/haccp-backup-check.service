@@ -1,0 +1,10 @@
+[Unit]
+Description=Contrôle quotidien des sauvegardes HACCP Monitor (+ récap du lundi)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=debian
+ExecStart=/bin/bash /home/debian/haccp-monitor/deploy/backup/haccp-backup-check.sh
+TimeoutStartSec=900

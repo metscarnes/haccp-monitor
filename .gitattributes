@@ -1,0 +1,4 @@
+# Fichiers exécutés sur le serveur Linux : toujours en fins de ligne Unix
+*.sh       text eol=lf
+*.service  text eol=lf
+*.timer    text eol=lf
