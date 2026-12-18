@@ -212,3 +212,34 @@ async def test_type_ligne_invalide_refuse(app_client, db):
         "designation": "N'importe quoi", "type_ligne": "cadeau", "montant_facture_ht": 1.0,
     })
     assert r.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_tva_reprise_du_catalogue_achats(app_client, db):
+    """Article à 20 % au catalogue achats (emballage : sac, papier thermo…) :
+    la facture générée depuis la réception ET une ligne ajoutée sans taux
+    reprennent 20 %, pas le 5,5 % alimentaire par défaut."""
+    ids = await _setup(app_client, db)
+    await db.execute("UPDATE catalogue_fournisseur SET tva_percent = 20 WHERE id = ?",
+                     (ids["cat_id"],))
+    await db.commit()
+
+    r = await app_client.post(f"/api/achats/factures/depuis-reception/{ids['reception_id']}")
+    assert r.status_code == 201, r.text
+    fac = r.json()
+    assert fac["lignes"][0]["tva_pct"] == pytest.approx(20.0)
+
+    r = await app_client.post(f"/api/achats/factures/{fac['id']}/lignes", json={
+        "designation": "Article refonte", "type_ligne": "marchandise",
+        "catalogue_fournisseur_id": ids["cat_id"], "montant_facture_ht": 10.0,
+    })
+    assert r.status_code == 201, r.text
+    assert r.json()["tva_pct"] == pytest.approx(20.0)
+
+    # Un taux saisi explicitement (lu sur le papier) reste prioritaire.
+    r = await app_client.post(f"/api/achats/factures/{fac['id']}/lignes", json={
+        "designation": "Article refonte", "type_ligne": "marchandise",
+        "catalogue_fournisseur_id": ids["cat_id"], "montant_facture_ht": 10.0,
+        "tva_pct": 5.5,
+    })
+    assert r.json()["tva_pct"] == pytest.approx(5.5)

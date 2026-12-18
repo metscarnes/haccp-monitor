@@ -5198,7 +5198,7 @@ async def _generer_facture_depuis_reception(
                   COALESCE(p.nom, cf.designation, rl.designation_libre) AS designation,
                   cf.code_article AS code_article, cf.format_prix AS format_prix,
                   cf.qte_par_colis AS qte_par_colis, cf.poids_unitaire_kg AS poids_unitaire_kg,
-                  cf.poids_colis_kg AS poids_colis_kg
+                  cf.poids_colis_kg AS poids_colis_kg, cf.tva_percent AS tva_catalogue
            FROM reception_lignes rl
            LEFT JOIN produits p ON p.id = rl.produit_id
            LEFT JOIN catalogue_fournisseur cf ON cf.id = rl.catalogue_fournisseur_id
@@ -5335,7 +5335,10 @@ async def _generer_facture_depuis_reception(
                 statut_ligne, commentaire_litige)
                VALUES (?, ?, ?, ?, ?, 'marchandise', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (facture_id, rl["catalogue_fournisseur_id"], rl["reception_ligne_id"],
-             rl["code_article"], rl["designation"] or "Article", TVA_DEFAUT_MARCHANDISE,
+             rl["code_article"], rl["designation"] or "Article",
+             # TVA du catalogue achats (emballages, hygiène… à 20 %), repli 5,5 %.
+             rl["tva_catalogue"] if rl.get("tva_catalogue") is not None
+             else TVA_DEFAUT_MARCHANDISE,
              unite, unite_prix, quantite_facturee,
              rl["poids_recu_kg"], prix_commande, quantite_commandee,
              poids_facture, prix_facture, montant, e_poids, e_prix, e_montant,
@@ -5898,7 +5901,19 @@ async def _inserer_facture_ligne(db, facture_id: int, ligne: FactureLigneCreate)
     unite_prix = u if u in ("kg",) + UNITES_PRIX_QUANTITE else "kg"
 
     if type_ligne == "marchandise":
-        tva = ligne.tva_pct if ligne.tva_pct is not None else TVA_DEFAUT_MARCHANDISE
+        # TVA : celle saisie/lue sur le papier, sinon celle du catalogue achats,
+        # sinon 5,5 % (alimentaire).
+        tva = ligne.tva_pct
+        if tva is None and ligne.catalogue_fournisseur_id:
+            cur_tva = await db.execute(
+                "SELECT tva_percent FROM catalogue_fournisseur WHERE id = ?",
+                (ligne.catalogue_fournisseur_id,),
+            )
+            row_tva = await cur_tva.fetchone()
+            if row_tva and row_tva["tva_percent"] is not None:
+                tva = row_tva["tva_percent"]
+        if tva is None:
+            tva = TVA_DEFAUT_MARCHANDISE
         a_base = (ligne.poids_facture_kg is not None or ligne.quantite_facturee is not None)
         if a_base and ligne.prix_facture_ht is not None:
             montant, e_poids, e_prix, e_montant = _calc_ecarts_ligne(
